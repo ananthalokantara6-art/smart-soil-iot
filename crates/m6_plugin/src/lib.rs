@@ -3,13 +3,14 @@
 //! Plugins are built separately from the platform as `cdylib` libraries and loaded at runtime
 //! through a stable C ABI that exchanges JSON ([`abi`]). Plugin authors use [`sdk`] and the
 //! [`export_plugin!`] macro; the host uses [`PluginManager`] to discover, validate, load,
-//! enable, disable, upgrade, roll back and unload them.
+//! enable, disable, upgrade, roll back and unload them, and [`api::router`] to expose a
+//! management interface.
 //!
 //! Loaded plugins are served as ordinary [`soil_contracts::Analyzer`] and
 //! [`soil_contracts::RuleEvaluator`] trait objects, so callers do not know whether a plugin is
 //! linked statically or loaded dynamically.
 //!
-//! Feature `host` (default) enables the loader and manager. Plugin crates depend on
+//! Feature `host` (default) enables the loader, manager and interface. Plugin crates depend on
 //! this crate with `default-features = false` to get only the ABI and SDK.
 
 pub mod abi;
@@ -17,6 +18,8 @@ pub mod sdk;
 
 #[cfg(feature = "host")]
 pub mod adapter;
+#[cfg(feature = "host")]
+pub mod api;
 #[cfg(feature = "host")]
 pub mod builder;
 #[cfg(feature = "host")]
