@@ -3,11 +3,19 @@ name = "m6_plugin"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["host"]
+host = ["dep:async-trait", "dep:libloading", "dep:toml"]
+
 [dependencies]
 soil_contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+async-trait = { workspace = true, optional = true }
+libloading = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
+tokio = { workspace = true }
