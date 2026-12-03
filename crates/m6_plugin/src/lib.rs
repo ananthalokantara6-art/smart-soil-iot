@@ -1,8 +1,13 @@
-//! M6 - Plugin Framework and Extensibility.
+//! M6 - Plugin framework and extensibility.
 //!
-//! Implementasi awal: registry di memori dengan pemeriksaan kompatibilitas dan enable/disable.
-//! TODO kelompok 6: lifecycle (init/shutdown), discovery dari direktori/manifest, versioning
-//! dan rollback, isolasi kegagalan plugin.
+//! [`abi`] defines the stable C ABI shared by the host and dynamic plugins, and [`sdk`] lets a
+//! plugin crate export an `Analyzer` or `RuleEvaluator` through that ABI.
+//!
+//! [`PluginRegistry`] is the in-memory registry for statically linked plugins, with
+//! compatibility checks and enable/disable. Runtime loading replaces it in a later change.
+
+pub mod abi;
+pub mod sdk;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,18 +29,18 @@ impl PluginRegistry {
         Self::default()
     }
 
-    /// Memasang plugin: periksa kompatibilitas dan duplikasi, lalu biarkan plugin mendaftar.
+    /// Installs a plugin: checks compatibility and duplicates, then lets the plugin register.
     pub fn install(&mut self, plugin: &dyn Plugin) -> Result<()> {
         let meta = plugin.meta();
         if !meta.is_compatible() {
             return Err(ContractError::Plugin(format!(
-                "plugin {} butuh kontrak MAJOR {}, tidak kompatibel",
+                "plugin {} requires contracts major {}, incompatible",
                 meta.id, meta.requires_contracts_major
             )));
         }
         if self.metas.contains_key(&meta.id) {
             return Err(ContractError::Plugin(format!(
-                "plugin {} sudah terpasang",
+                "plugin {} is already installed",
                 meta.id
             )));
         }
@@ -44,7 +49,7 @@ impl PluginRegistry {
         Ok(())
     }
 
-    /// Daftar plugin terpasang, urut berdasarkan id.
+    /// Installed plugins sorted by id, each with whether it is enabled.
     pub fn list(&self) -> Vec<(&PluginMeta, bool)> {
         let mut items: Vec<_> = self
             .metas
@@ -67,7 +72,7 @@ impl PluginRegistry {
         Ok(())
     }
 
-    /// Analyzer yang sedang aktif.
+    /// Analyzers of enabled plugins.
     pub fn analyzers(&self) -> Vec<Arc<dyn Analyzer>> {
         self.analyzers
             .iter()
@@ -76,7 +81,7 @@ impl PluginRegistry {
             .collect()
     }
 
-    /// Evaluator aturan yang sedang aktif.
+    /// Rule evaluators of enabled plugins.
     pub fn evaluators(&self) -> Vec<Arc<dyn RuleEvaluator>> {
         self.evaluators
             .iter()
@@ -122,7 +127,7 @@ mod tests {
         }
 
         async fn analyze(&self, _w: &ReadingWindow) -> Result<AnalysisResult> {
-            Err(ContractError::Internal("tidak dipakai di tes".into()))
+            Err(ContractError::Internal("unused in tests".into()))
         }
     }
 
@@ -190,6 +195,6 @@ mod tests {
         assert!(reg.analyzers().is_empty());
         reg.set_enabled("t.a", true).unwrap();
         assert_eq!(reg.analyzers().len(), 1);
-        assert!(reg.set_enabled("tidak.ada", true).is_err());
+        assert!(reg.set_enabled("missing", true).is_err());
     }
 }

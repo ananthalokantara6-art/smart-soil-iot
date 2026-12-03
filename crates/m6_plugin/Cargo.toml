@@ -5,6 +5,9 @@ edition.workspace = true
 
 [dependencies]
 soil_contracts = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
+chrono = { workspace = true }
