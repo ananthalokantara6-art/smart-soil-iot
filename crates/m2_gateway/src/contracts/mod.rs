@@ -1,11 +1,15 @@
 //! Kontrak Data Antar-Modul (`soil_contracts` & Integrasi Modul 1 -> Modul 2 -> Modul 3).
 //!
 //! File ini mendefinisikan struktur data imutabel yang menyambungkan:
-//! - **Modul 1 (Sensor Hardware RAB)**: Mengirimkan [`RawReading`] dari ESP32 + SIM7000E.
+//! - **Modul 1 (Sensor Hardware RAB & ESP32 Firmware)**: Mengirimkan [`RawReading`] atau [`M1Snapshot`].
 //! - **Modul 2 (Gateway, Edge & RBAC)**: Memvalidasi, mendeteksi anomali, memetakan pemilik & petak,
 //!   serta menangani offline buffering.
 //! - **Modul 3 (Platform & Visualisasi)**: Menerima [`SoilReading`] melalui trait [`ReadingSink`]
 //!   beserta metadata lahan [`PlotMeta`].
+
+pub mod m1_adapter;
+
+pub use m1_adapter::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +19,18 @@ use serde::{Deserialize, Serialize};
 pub enum Parameter {
     Moisture,
     Temperature,
+    Npk,
     Ph,
     Ec,
+}
+
+/// Kategori kadar unsur hara NPK tanah gambut sesuai `soil_contracts` dan Modul 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NutrientCategory {
+    TooLittle,
+    Ideal,
+    TooMuch,
 }
 
 /// Status kualitas pembacaan sensor sesuai `soil_contracts`.
@@ -31,6 +45,10 @@ pub enum QualityFlag {
     Bad,
     /// Sensor sedang dalam proses kalibrasi buffer (pH 4.00/6.86/9.18 atau EC 1413 uS/cm).
     Calibrating,
+}
+
+fn default_npk_raw() -> f32 {
+    50.0
 }
 
 /// Data mentah dari node ESP32 (Modul 1) sebelum diproses di Edge/Gateway (Modul 2).
@@ -48,6 +66,9 @@ pub struct RawReading {
     pub moisture_raw: f32,
     /// Pembacaan suhu tanah dari DS18B20 Waterproof Probe (°C).
     pub temperature_raw: f32,
+    /// Pembacaan kadar unsur hara NPK dari sensor NPK Serial (%).
+    #[serde(default = "default_npk_raw")]
+    pub npk_raw: f32,
     /// Pembacaan pH dari Sensor pH Tanah Analog + DMS (skala 0-14).
     pub ph_raw: f32,
     /// Pembacaan konduktivitas listrik dari DFRobot Gravity Analog TDS/EC Sensor (mS/cm).
@@ -57,7 +78,7 @@ pub struct RawReading {
 /// Data sensor tanah tervalidasi yang dikirimkan dari Modul 2 ke Modul 3 (`ReadingSink`).
 ///
 /// Seluruh nama atribut disesuaikan 100% dengan kontrak JSON Modul 3:
-/// `device_id`, `plot_id`, `ts`, `moisture_pct`, `temperature_c`, `ph`, `ec_ms_cm`, `quality`.
+/// `device_id`, `plot_id`, `ts`, `moisture_pct`, `temperature_c`, `npk_pct`, `npk_category`, `ph`, `ec_ms_cm`, `quality`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoilReading {
     pub device_id: String,
@@ -65,6 +86,8 @@ pub struct SoilReading {
     pub ts: String,
     pub moisture_pct: f32,
     pub temperature_c: f32,
+    pub npk_pct: f32,
+    pub npk_category: NutrientCategory,
     pub ph: f32,
     pub ec_ms_cm: f32,
     pub quality: QualityFlag,
@@ -81,6 +104,7 @@ impl SoilReading {
         match param {
             Parameter::Moisture => self.moisture_pct,
             Parameter::Temperature => self.temperature_c,
+            Parameter::Npk => self.npk_pct,
             Parameter::Ph => self.ph,
             Parameter::Ec => self.ec_ms_cm,
         }

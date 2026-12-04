@@ -4,10 +4,12 @@
 //! sifat fungsi murni, penggunaan ulang closure, serta regresi laju pengeringan.
 
 use chrono::{Duration, TimeZone, Utc};
+use m4_analytics::analytics::sqi::{calculate_sqi, calculate_sqi_with, SqiCategory, SqiConfig};
 use m4_analytics::analytics::statistics::{
     exponential_moving_average, mean, simple_moving_average, standard_deviation, variance,
 };
-use m4_analytics::analytics::trends::drying_rate_regression;
+use m4_analytics::analytics::trends::{drying_rate_regression, evaluate_trend};
+use soil_contracts::{Confidence, Parameter, TrendDirection};
 
 /// Menguji slope kelembapan linear dalam satuan persentase per jam.
 #[test]
@@ -291,4 +293,87 @@ fn mean_computes_average_without_changing_input() {
     assert_eq!(mean(&values), Some(20.0));
     assert_eq!(values, original);
     assert_eq!(mean(&values), mean(&values));
+}
+
+/// Menguji kalkulasi SQI untuk seluruh kategori mutu tanah (Excellent, Good, Moderate, Critical).
+#[test]
+fn sqi_calculates_composite_score_and_categories() {
+    let excellent = calculate_sqi(60.0, 4.5, 0.5).expect("SQI ideal valid");
+    assert!((excellent.score - 100.0).abs() < 1e-6);
+    assert_eq!(excellent.category, SqiCategory::Excellent);
+
+    let good = calculate_sqi(30.0, 3.0, 0.5).expect("SQI good valid");
+    assert!((good.score - 71.25).abs() < 1e-6);
+    assert_eq!(good.category, SqiCategory::Good);
+
+    let moderate = calculate_sqi(90.0, 6.5, 2.0).expect("SQI moderate valid");
+    assert!((moderate.score - 50.0).abs() < 1e-6);
+    assert_eq!(moderate.category, SqiCategory::Moderate);
+
+    let critical = calculate_sqi(10.0, 1.5, 3.5).expect("SQI critical valid");
+    assert!((critical.score - 0.0).abs() < 1e-6);
+    assert_eq!(critical.category, SqiCategory::Critical);
+}
+
+/// Menguji SQI dengan konfigurasi kustom dan penolakan input tidak valid.
+#[test]
+fn sqi_supports_custom_config_and_rejects_invalid_values() {
+    let cfg = SqiConfig {
+        ph_ideal_min: 6.0,
+        ph_ideal_max: 6.8,
+        ..SqiConfig::default()
+    };
+    let res = calculate_sqi_with(60.0, 6.4, 0.5, &cfg).expect("SQI kustom valid");
+    assert_eq!(res.category, SqiCategory::Excellent);
+
+    assert!(calculate_sqi(-5.0, 4.5, 0.5).is_err());
+    assert!(calculate_sqi(60.0, 15.0, 0.5).is_err());
+    assert!(calculate_sqi(60.0, 4.5, -0.1).is_err());
+}
+
+/// Menguji evaluasi tren multi-parameter per jam untuk kelembapan, pH, dan EC.
+#[test]
+fn evaluate_trend_supports_moisture_ph_and_ec() {
+    let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let conf = Confidence::new(0.85);
+
+    let ph_trend = evaluate_trend(
+        Parameter::Ph,
+        &[
+            (start, 4.8),
+            (start + Duration::hours(1), 4.6),
+            (start + Duration::hours(2), 4.4),
+        ],
+        conf,
+    )
+    .expect("tren pH valid");
+    assert_eq!(ph_trend.parameter, Parameter::Ph);
+    assert_eq!(ph_trend.direction, TrendDirection::Falling);
+    assert!((ph_trend.slope_per_hour + 0.2).abs() < 1e-4);
+
+    let ec_trend = evaluate_trend(
+        Parameter::Ec,
+        &[
+            (start, 0.4),
+            (start + Duration::hours(1), 0.7),
+            (start + Duration::hours(2), 1.0),
+        ],
+        conf,
+    )
+    .expect("tren EC valid");
+    assert_eq!(ec_trend.parameter, Parameter::Ec);
+    assert_eq!(ec_trend.direction, TrendDirection::Rising);
+    assert!((ec_trend.slope_per_hour - 0.3).abs() < 1e-4);
+
+    let moisture_trend = evaluate_trend(
+        Parameter::Moisture,
+        &[
+            (start, 60.0),
+            (start + Duration::hours(1), 60.1),
+            (start + Duration::hours(2), 60.2),
+        ],
+        conf,
+    )
+    .expect("tren kelembapan valid");
+    assert_eq!(moisture_trend.direction, TrendDirection::Stable);
 }

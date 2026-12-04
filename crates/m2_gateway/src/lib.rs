@@ -1,8 +1,20 @@
 //! M2 - IoT Communication, Edge Processing, and User Management.
 //!
-//! Implementasi awal: direktori perangkat statis dan `Gateway` yang memvalidasi pembacaan
-//! lalu meneruskannya ke `ReadingSink`.
-//! TODO kelompok 2: MQTT/HTTP, buffering offline, provisioning, autentikasi dan RBAC.
+//! Mencakup 6 tanggung jawab utama Modul 2 dengan arsitektur Pemrograman Fungsional (Pure Core):
+//! 1. Konektivitas MQTT/HTTP & mekanisme retry dengan *exponential backoff* rekursif ([`retry`]).
+//! 2. *Offline buffering* imutabel & *upload-on-reconnect* menggunakan `.fold()` ([`retry`], [`pipeline`]).
+//! 3. Provisioning perangkat, konfigurasi awal, & identifikasi `device_token` ([`device`]).
+//! 4. Pemetaan kepemilikan perangkat-pengguna (`Kepemilikan`) & isolasi data ([`user`], [`rbac`]).
+//! 5. Autentikasi pengguna (`Basic` / `Bearer`) & manajemen peran RBAC ([`user`], [`rbac`]).
+//! 6. Kontrol interval sampling (`HTTP 429`) & deteksi anomali edge 5 sensor gambut (termasuk NPK & konversi EC µS/cm -> mS/cm) + buzzer 5V ([`anomaly`], [`contracts`]).
+
+pub mod anomaly;
+pub mod contracts;
+pub mod device;
+pub mod pipeline;
+pub mod rbac;
+pub mod retry;
+pub mod user;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -78,6 +90,7 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use soil_contracts::mock::InMemoryReadingStore;
+    use soil_contracts::reading::NutrientCategory;
     use soil_contracts::QualityFlag;
 
     struct PassThrough;
@@ -90,6 +103,8 @@ mod tests {
                 ts: raw.ts,
                 moisture_pct: raw.moisture_raw,
                 temperature_c: raw.temperature_raw,
+                npk_pct: raw.npk_raw,
+                npk_category: NutrientCategory::Ideal,
                 ph: raw.ph_raw,
                 ec_ms_cm: raw.ec_raw,
                 quality: QualityFlag::Good,
@@ -103,6 +118,7 @@ mod tests {
             ts: Utc::now(),
             moisture_raw: 60.0,
             temperature_raw: 27.0,
+            npk_raw: 50.0,
             ph_raw: 4.0,
             ec_raw: 0.5,
         }

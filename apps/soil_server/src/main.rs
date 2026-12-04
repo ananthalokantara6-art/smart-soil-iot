@@ -20,6 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ts: r.ts,
             moisture_raw: r.moisture_pct,
             temperature_raw: r.temperature_c,
+            npk_raw: r.npk_pct,
             ph_raw: r.ph,
             ec_raw: r.ec_ms_cm,
         })

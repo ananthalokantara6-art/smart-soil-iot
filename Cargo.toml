@@ -41,3 +41,4 @@ thiserror = "2"
 tracing = "0.1"
 libloading = "0.9"
 toml = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -1,14 +1,14 @@
+use crate::aggregate::{sensor_health, Health};
+use crate::plots::PlotMeta;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use soil_contracts::{Parameter, SoilReading};
-
-use crate::aggregate::{sensor_health, Health};
-use crate::plots::PlotMeta;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ParamSeries {
     pub moisture: Vec<Option<f32>>,
     pub temperature: Vec<Option<f32>>,
+    pub npk: Vec<Option<f32>>,
     pub ph: Vec<Option<f32>>,
     pub ec: Vec<Option<f32>>,
 }
@@ -35,46 +35,74 @@ pub fn slot_means(
     to: DateTime<Utc>,
     slots: usize,
 ) -> Vec<Option<f32>> {
-    if to <= from {
-        return vec![None; slots.max(1)];
-    }
     let n = slots.max(1);
-    let span_ms = i128::from((to - from).num_milliseconds().max(1));
-    let (sums, counts) = points
-        .iter()
-        .filter(|p| p.1.is_finite() && p.0 >= from && p.0 <= to)
-        .fold(
-            (vec![0.0_f64; n], vec![0_usize; n]),
-            |(mut sums, mut counts), p| {
-                let offset_ms = i128::from((p.0 - from).num_milliseconds());
-                let idx = ((offset_ms * n as i128) / span_ms) as usize;
-                let idx = idx.min(n - 1);
-                sums[idx] += f64::from(p.1);
-                counts[idx] += 1;
-                (sums, counts)
-            },
-        );
-    sums.into_iter()
-        .zip(counts)
-        .map(|(sum, count)| (count > 0).then(|| (sum / count as f64) as f32))
-        .collect()
+    if to <= from {
+        return vec![None; n];
+    }
+
+    let span_ms = (to - from).num_milliseconds().max(1);
+    let mut totals = vec![(0.0_f64, 0_usize); n];
+
+    for &(ts, value) in points {
+        if !value.is_finite() || ts < from || ts > to {
+            continue;
+        }
+        let offset_ms = (ts - from).num_milliseconds();
+        let idx = ((offset_ms as i128 * n as i128) / span_ms as i128) as usize;
+        let slot = idx.min(n - 1);
+        totals[slot].0 += value as f64;
+        totals[slot].1 += 1;
+    }
+
+    let mut out = Vec::with_capacity(n);
+    for (sum, count) in totals {
+        if count > 0 {
+            out.push(Some((sum / count as f64) as f32));
+        } else {
+            out.push(None);
+        }
+    }
+    out
 }
 
-fn usable_points(readings: &[SoilReading], parameter: Parameter) -> Vec<(DateTime<Utc>, f32)> {
-    readings
-        .iter()
-        .filter(|r| r.is_usable())
-        .map(|r| (r.ts, r.value(parameter)))
-        .collect()
+fn series_for(
+    readings: &[SoilReading],
+    parameter: Parameter,
+    w: OverviewWindow,
+) -> Vec<Option<f32>> {
+    let mut points = Vec::new();
+    for r in readings {
+        if r.is_usable() {
+            points.push((r.ts, r.value(parameter)));
+        }
+    }
+    slot_means(&points, w.from, w.to, w.slots)
 }
 
 pub fn pick_latest(readings: &[SoilReading], fallback: Option<SoilReading>) -> Option<SoilReading> {
-    readings
-        .iter()
-        .filter(|r| r.is_usable())
-        .max_by_key(|r| r.ts)
-        .cloned()
-        .or(fallback.filter(SoilReading::is_usable))
+    let mut best: Option<&SoilReading> = None;
+    for r in readings {
+        if !r.is_usable() {
+            continue;
+        }
+        let newer = match best {
+            None => true,
+            Some(prev) => r.ts >= prev.ts,
+        };
+        if newer {
+            best = Some(r);
+        }
+    }
+
+    if let Some(r) = best {
+        return Some(r.clone());
+    }
+    if let Some(f) = fallback {
+        if f.is_usable() {
+            return Some(f);
+        }
+    }
+    None
 }
 
 pub fn build_plot_overview(
@@ -83,19 +111,23 @@ pub fn build_plot_overview(
     latest: Option<SoilReading>,
     w: OverviewWindow,
 ) -> PlotOverview {
-    let series_of = |p: Parameter| slot_means(&usable_points(readings, p), w.from, w.to, w.slots);
     let series = ParamSeries {
-        moisture: series_of(Parameter::Moisture),
-        temperature: series_of(Parameter::Temperature),
-        ph: series_of(Parameter::Ph),
-        ec: series_of(Parameter::Ec),
+        moisture: series_for(readings, Parameter::Moisture, w),
+        temperature: series_for(readings, Parameter::Temperature, w),
+        npk: series_for(readings, Parameter::Npk, w),
+        ph: series_for(readings, Parameter::Ph, w),
+        ec: series_for(readings, Parameter::Ec, w),
     };
 
-    let health_input: &[SoilReading] = match (readings.is_empty(), latest.as_ref()) {
-        (true, Some(last)) => std::slice::from_ref(last),
-        _ => readings,
+    let health = if readings.is_empty() {
+        let mut fallback = Vec::new();
+        if let Some(last) = &latest {
+            fallback.push(last.clone());
+        }
+        sensor_health(&fallback, w.to, w.expected_secs)
+    } else {
+        sensor_health(readings, w.to, w.expected_secs)
     };
-    let health = sensor_health(health_input, w.to, w.expected_secs);
 
     PlotOverview {
         plot: meta,

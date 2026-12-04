@@ -1,0 +1,83 @@
+use super::*;
+use chrono::{Duration, Utc};
+use soil_contracts::{DeviceId, PlotId, QualityFlag, SoilReading};
+
+fn window(rows: &[(f32, f32, QualityFlag)]) -> ReadingWindow {
+    let (dev, plot) = (DeviceId::new(), PlotId::new());
+    let t0 = Utc::now();
+    ReadingWindow {
+        plot_id: plot,
+        from: t0,
+        to: t0 + Duration::minutes(rows.len() as i64),
+        readings: rows
+            .iter()
+            .enumerate()
+            .map(|(i, &(m, ph, q))| SoilReading {
+                device_id: dev,
+                plot_id: plot,
+                ts: t0 + Duration::minutes(i as i64),
+                moisture_pct: m,
+                temperature_c: 27.0,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
+                ph,
+                ec_ms_cm: 0.5,
+                quality: q,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn prescribes_both_actions_for_dry_acidic_soil() {
+    let w = window(&[
+        (50.0, 5.0, QualityFlag::Good),
+        (38.0, 5.0, QualityFlag::Good),
+    ]);
+    let p = prescribe(&w, &DecisionConfig::default()).unwrap();
+    // irigasi memakai pembacaan TERAKHIR (38%), bukan rata-rata (44%)
+    assert!((p.current_moisture_pct - 38.0).abs() < 1e-3);
+    assert_eq!(p.irrigation.unwrap().recommended_duration_minutes, 192);
+    assert!(matches!(
+        p.amendment,
+        Some(AmendmentAction::ApplyAgriculturalLime { .. })
+    ));
+}
+
+#[test]
+fn prescribes_nothing_when_everything_is_fine() {
+    let w = window(&[(75.0, 6.4, QualityFlag::Good)]);
+    let p = prescribe(&w, &DecisionConfig::default()).unwrap();
+    assert!(p.irrigation.is_none());
+    assert!(p.amendment.is_none());
+}
+
+#[test]
+fn ignores_bad_quality_readings() {
+    // pembacaan Bad (outlier) tidak boleh ikut menurunkan rata-rata
+    let w = window(&[(75.0, 6.4, QualityFlag::Good), (0.0, 1.0, QualityFlag::Bad)]);
+    let p = prescribe(&w, &DecisionConfig::default()).unwrap();
+    assert_eq!(p.sample_count, 1);
+    assert!(p.irrigation.is_none());
+}
+
+#[test]
+fn irrigation_follows_latest_reading_not_the_mean() {
+    // rata-rata 60% (tidak perlu siram) tetapi pembacaan terakhir 30% (kering)
+    let w = window(&[
+        (80.0, 5.0, QualityFlag::Good),
+        (70.0, 5.0, QualityFlag::Good),
+        (30.0, 5.0, QualityFlag::Good),
+    ]);
+    let p = prescribe(&w, &DecisionConfig::default()).unwrap();
+    assert!(p.irrigation.is_some());
+}
+
+#[test]
+fn empty_usable_data_is_an_error() {
+    let w = window(&[(50.0, 5.0, QualityFlag::Bad)]);
+    assert_eq!(
+        prescribe(&w, &DecisionConfig::default()),
+        Err(SoilError::EmptyDataset)
+    );
+}

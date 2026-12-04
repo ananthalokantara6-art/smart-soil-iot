@@ -3,117 +3,222 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smart Soil IoT - Pemantauan Lahan Gambut</title>
+  <title>Smart Soil IoT - Device Dashboard</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="mtop">
-  <svg class="mlogo" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#d8e3c4" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/></svg>
-  <div class="mt"><b>Smart Soil IoT</b><span>Pemantauan Lahan Gambut</span></div>
-  <span class="live"><i></i><em id="updTxt2">-</em></span>
-  <button id="btnMuat2" type="button" class="icon" aria-label="Muat ulang data"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></button>
-</header>
 <aside class="side" id="side">
-  <button id="btnSide" type="button" class="collapse" aria-label="Perkecil menu samping" aria-expanded="true" title="Perkecil menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
   <div class="brand">
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/></svg>
-    <b>Smart Soil IoT</b><span class="sub">Pemantauan Lahan Gambut</span>
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e07b18" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/></svg>
+    <div>
+      <b>Smart Soil IoT</b>
+      <span>Modul 3 · Monitoring Tanah</span>
+    </div>
   </div>
+
   <nav id="nav">
-    <a href="#ringkasan" class="on" title="Dashboard"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg><span class="lbl">Dashboard</span></a>
-    <a href="#petak" title="Petak &amp; Perangkat"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg><span class="lbl">Petak &amp; Perangkat</span></a>
-    <a href="#grafik" title="Grafik Tren"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9"/></svg><span class="lbl">Grafik Tren</span></a>
-    <a href="#peta" class="extra" title="Peta Status"><svg viewBox="0 0 24 24"><path d="M3 3h4v4H3zM10 3h4v4h-4zM17 3h4v4h-4zM3 10h4v4H3zM10 10h4v4h-4zM17 10h4v4h-4z"/></svg><span class="lbl">Peta Status</span></a>
-    <a href="#banding" class="extra" title="Perbandingan"><svg viewBox="0 0 24 24"><path d="M6 20V10M12 20V4M18 20v-7"/></svg><span class="lbl">Perbandingan</span></a>
-    <a href="#peringatan" title="Peringatan"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/></svg><span class="lbl">Peringatan</span></a>
-    <a href="#tentang" class="extra" title="Tentang"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span class="lbl">Tentang</span></a>
-    <button id="btnMore" type="button" class="more" aria-haspopup="true" aria-expanded="false" aria-controls="moreSheet"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span class="lbl">Lainnya</span></button>
+    <button type="button" class="nav-btn on" data-view="devices">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span>My Devices</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="compare">
+      <svg viewBox="0 0 24 24"><path d="M6 20V10M12 20V4M18 20v-7"/></svg>
+      <span>Perbandingan</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="alerts">
+      <svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/></svg>
+      <span>Peringatan</span>
+    </button>
   </nav>
 </aside>
 
-<div id="moreBackdrop" class="backdrop" hidden></div>
-<div id="moreSheet" class="sheet" role="menu" aria-label="Menu lainnya" hidden></div>
+<div class="main">
+  <header class="topbar">
+    <div class="crumb" id="crumb">My Device <span>›</span> <b>Device Dashboard</b></div>
+    <div class="top-actions">
+      <span class="live"><i></i>Update: <em id="updTxt">-</em></span>
+      <button id="btnMuat" type="button" class="btn-ghost">Muat ulang</button>
+    </div>
+  </header>
 
-<div class="content">
-  <div class="bar">
-    <div class="card filters">
-      <div class="fld"><label for="selPetak">Petak</label><select id="selPetak"></select></div>
-      <div class="fld"><label for="selRentang">Rentang</label>
-        <select id="selRentang">
-          <option value="1">1 jam</option><option value="6">6 jam</option>
-          <option value="24" selected>24 jam</option><option value="168">7 hari</option>
-        </select></div>
-      <div class="acts">
-        <button id="btnReset" type="button" class="ghost" aria-label="Reset filter"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5"/></svg><span class="rt">Reset</span></button>
-        <button id="btnMuat" type="button" class="primary">Muat ulang</button>
+  <div class="wrap">
+    <div id="banner" class="banner" role="status" hidden></div>
+
+    <!-- HALAMAN 1: MY DEVICES (DAFTAR & DETAIL) -->
+    <section id="view-devices">
+      <!-- 1A. Daftar Device (tema coklat Candlink + fokus Nama & ID Device) -->
+      <div id="devices-grid-view">
+        <div class="page-head row-between">
+          <div>
+            <h1>Device Dashboard</h1>
+            <p class="sub">Pantau kondisi sensor tanah berdasarkan perangkat. Klik perangkat untuk melihat detail &amp; grafik.</p>
+          </div>
+          <div id="summaryPills" class="summary-stats"></div>
+        </div>
+
+        <div class="toolbar">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input id="inpSearch" type="search" placeholder="Cari nama device, Device ID, lokasi, atau petak...">
+          </div>
+          <select id="selStatus" aria-label="Filter status">
+            <option value="all">Semua Status</option>
+            <option value="online">Online</option>
+            <option value="stale">Tertunda</option>
+            <option value="offline">Offline</option>
+            <option value="no_data">Belum ada data</option>
+          </select>
+        </div>
+
+        <div class="pill-tabs" id="devPills">
+          <button type="button" class="pill on" data-pill="all">Semua Device <b id="cntAll">0</b></button>
+          <button type="button" class="pill" data-pill="online">Online <b id="cntOn">0</b></button>
+          <button type="button" class="pill" data-pill="issue">Bermasalah / Offline <b id="cntIssue">0</b></button>
+        </div>
+
+        <div id="deviceList" class="dev-grid">Memuat perangkat...</div>
       </div>
-    </div>
-    <div class="card period">
-      <small>Periode terpilih</small>
-      <b id="periodTxt">24 jam terakhir</b>
-      <span class="live"><i></i>Aktif · <em id="updTxt">-</em></span>
-    </div>
+
+      <!-- 1B. Detail Device (5 Parameter + Filter Tanggal & Jam + Sensor Info) -->
+      <div id="device-detail-view" hidden>
+        <div class="detail-top">
+          <button id="btnBack" type="button" class="btn-ghost">← Kembali ke Daftar Device</button>
+          <div class="detail-switch">
+            <label for="selDeviceDetail">Ganti device:</label>
+            <select id="selDeviceDetail"></select>
+          </div>
+        </div>
+
+        <div class="detail-layout">
+          <div class="detail-left">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 id="detTitle">-</h2>
+                  <p class="sub" id="detIdLine">-</p>
+                  <p class="sub" id="detSub">Nilai pembacaan terbaru (5 parameter)</p>
+                </div>
+                <div id="detBadges" class="badges"></div>
+              </div>
+              <div id="kpi" class="kpi-grid"></div>
+            </div>
+
+            <div class="card">
+              <div class="chart-head-col">
+                <div>
+                  <h3>Riwayat Pembacaan Perangkat</h3>
+                  <p class="sub" id="periodTxt">-</p>
+                </div>
+                <div class="datetime-bar">
+                  <div class="dt-group">
+                    <label for="inpFrom">Dari (Tanggal &amp; Jam)</label>
+                    <input id="inpFrom" type="datetime-local">
+                  </div>
+                  <div class="dt-group">
+                    <label for="inpTo">Sampai (Tanggal &amp; Jam)</label>
+                    <input id="inpTo" type="datetime-local">
+                  </div>
+                  <button id="btnTerapkan" type="button" class="btn-accent">Terapkan</button>
+                  <div class="quick-btns" aria-label="Pintasan waktu">
+                    <button type="button" class="q-btn" data-hours="1">1J</button>
+                    <button type="button" class="q-btn" data-hours="6">6J</button>
+                    <button type="button" class="q-btn on" data-hours="24">24J</button>
+                    <button type="button" class="q-btn" data-hours="168">7H</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="detailChips" class="chips" role="tablist"></div>
+              <div id="detailChartMeta" class="chart-meta"></div>
+              <div class="scroll"><canvas id="detailChart" height="270"></canvas></div>
+            </div>
+          </div>
+
+          <aside class="detail-right">
+            <div class="card" id="sensorInfo">Memuat info sensor...</div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- HALAMAN 2: PERBANDINGAN (FOKUS ANTAR-DEVICE + OPSI ANTAR-PETAK) -->
+    <section id="view-compare" hidden>
+      <div class="page-head row-between">
+        <div>
+          <h1>Perbandingan Antar-Device</h1>
+          <p class="sub">Membandingkan perangkat berdasarkan parameter dengan satuan yang sama.</p>
+        </div>
+        <div class="pill-tabs" id="cmpModeTabs" style="margin:0">
+          <button type="button" class="pill on" data-cmode="device">Per Device</button>
+          <button type="button" class="pill" data-cmode="plot">Per Petak (Rubrik)</button>
+        </div>
+      </div>
+
+      <!-- Filter Tanggal & Jam untuk Perbandingan -->
+      <div class="card">
+        <div class="datetime-bar">
+          <div class="dt-group">
+            <label for="cmpFrom">Dari (Tanggal &amp; Jam)</label>
+            <input id="cmpFrom" type="datetime-local">
+          </div>
+          <div class="dt-group">
+            <label for="cmpTo">Sampai (Tanggal &amp; Jam)</label>
+            <input id="cmpTo" type="datetime-local">
+          </div>
+          <button id="btnCmpTerapkan" type="button" class="btn-accent">Terapkan</button>
+          <div class="quick-btns">
+            <button type="button" class="q-cmp" data-hours="1">1J</button>
+            <button type="button" class="q-cmp" data-hours="6">6J</button>
+            <button type="button" class="q-cmp on" data-hours="24">24J</button>
+            <button type="button" class="q-cmp" data-hours="168">7H</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode Utama: Antar-Device -->
+      <div id="cmp-device-panel">
+        <div class="card">
+          <div id="cmpParamChips" class="chips" role="tablist"></div>
+          <div id="cmpDevicesCharts" class="cmp-grid"></div>
+        </div>
+      </div>
+
+      <!-- Mode Tambahan (untuk memenuhi rubrik perbandingan antar-petak) -->
+      <div id="cmp-plot-panel" hidden>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Perbandingan Antar-Petak</h3>
+              <p class="sub">Ringkasan rata-rata terbaru per petak lahan.</p>
+            </div>
+            <select id="selPlotParam" aria-label="Parameter petak"></select>
+          </div>
+          <div id="bars" class="bars"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- HALAMAN 3: PERINGATAN -->
+    <section id="view-alerts" hidden>
+      <div class="page-head">
+        <h1>Riwayat Peringatan</h1>
+        <p class="sub">Daftar peringatan beserta sumber analisis dan statusnya.</p>
+      </div>
+      <div class="card">
+        <div class="pill-tabs" id="alertTabs">
+          <button type="button" class="pill on" data-lvl="0">Semua</button>
+          <button type="button" class="pill" data-lvl="2">Bahaya</button>
+          <button type="button" class="pill" data-lvl="1">Waspada</button>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>#</th><th>Waktu</th><th>Device / Petak</th><th>Pesan</th><th>Level</th><th>Status</th></tr></thead>
+            <tbody id="alertBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
-
-  <div id="banner" class="banner" role="status" hidden></div>
-
-  <section id="ringkasan">
-    <div id="hero" class="hero" aria-live="polite"></div>
-    <h2 class="hk">Parameter terkini</h2>
-    <div id="kpi" class="grid kpi">Memuat...</div>
-    <details class="bts"><summary>Lihat batas status</summary><p id="batas" class="note"></p></details>
-  </section>
-
-  <section id="petak">
-    <h2>Petak dan status perangkat</h2>
-    <div id="petakList" class="grid"></div>
-  </section>
-
-  <section id="grafik" class="card">
-    <h2>Grafik tren</h2>
-    <div class="chips" role="tablist" aria-label="Parameter"></div>
-    <div id="legend" class="legend"></div>
-    <div class="scroll"><canvas id="chart" height="280"></canvas></div>
-  </section>
-
-  <section id="peta" class="card">
-    <h2>Peta status per jam</h2>
-    <div class="chips" role="tablist" aria-label="Parameter"></div>
-    <div id="heat" class="heat"></div>
-    <div class="legend key"><span><i class="l0"></i>Aman</span><span><i class="l1"></i>Waspada</span><span><i class="l2"></i>Bahaya</span></div>
-  </section>
-
-  <section id="banding" class="two">
-    <div class="card">
-      <h2>Perbandingan antar petak</h2>
-      <div class="row"><label for="selParam">Parameter</label><select id="selParam"></select></div>
-      <div id="bars" class="bars"></div>
-    </div>
-    <div class="card">
-      <h2>Komposisi status</h2>
-      <div id="donut" class="donutbox"></div>
-    </div>
-  </section>
-
-  <section id="peringatan" class="card">
-    <h2>Riwayat peringatan</h2>
-    <div class="row"><label for="selLevel">Level minimum</label>
-      <select id="selLevel"><option value="0">Semua</option><option value="1">Waspada</option><option value="2">Bahaya</option></select></div>
-    <div class="scroll"><table>
-      <thead><tr><th>#</th><th>Waktu</th><th>Petak</th><th>Pesan</th><th>Level</th><th>Aksi</th></tr></thead>
-      <tbody id="alertBody"></tbody>
-    </table></div>
-  </section>
-
-  <section id="tentang" class="card">
-    <h2>Tentang</h2>
-    <p>Smart Soil IoT memantau kelembapan, suhu, pH, dan EC lahan gambut. Halaman ini adalah Modul 3 (platform data dan visualisasi).</p>
-    <h3>Pengembang</h3>
-    <ul class="devs">
-      <li><b>Nama pengembang</b> · <a href="mailto:email.publik@example.com">email.publik@example.com</a> · Modul 3 (Platform &amp; Web)</li>
-    </ul>
-    <p class="note">Ganti dengan nama dan email publik yang akan dipakai (bukan email kampus). Tampilkan hanya modul yang boleh dipublikasikan.</p>
-  </section>
 </div>
 
 <script src="/script.js"></script>

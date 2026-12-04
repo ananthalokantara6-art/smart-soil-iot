@@ -1,31 +1,108 @@
-//! Anggota 1: Pipeline orkestrasi fungsional monadik.
+//! Anggota 1: Pipeline orkestrasi fungsional monadik multi-parameter.
 
-use chrono::Utc;
-use soil_contracts::{AnalysisResult, Confidence, Parameter, Provenance, ReadingWindow};
+use chrono::{DateTime, Utc};
+use soil_contracts::{AnalysisResult, Confidence, Parameter, Provenance, ReadingWindow, Trend};
 
 use crate::analytics::{anomaly, statistics, trends};
 use crate::error::{Result, SoilError};
 use crate::{ID, VERSION};
 
-/// Jalankan pipeline analitik fungsional secara monadik.
+/// Parameter tanah yang dianalisis dalam pipeline terpadu.
+const MONITORED_PARAMETERS: [Parameter; 4] = [
+    Parameter::Moisture,
+    Parameter::Ph,
+    Parameter::Ec,
+    Parameter::Temperature,
+];
+
+/// Ukuran jendela perataan SMA untuk mereduksi jitter noise sensor.
+const SMA_WINDOW: usize = 3;
+
+/// Menghaluskan deret waktu sensor menggunakan closure SMA murni fungsional.
+/// ponytail: SMA jendela 3 mereduksi noise sesaat; upgrade ke bobot adaptif saat frekuensi sensor dinamis.
+fn smooth_series(series: &[(DateTime<Utc>, f32)]) -> Vec<(DateTime<Utc>, f32)> {
+    if series.len() < SMA_WINDOW {
+        return series.to_vec();
+    }
+    let raw_f64: Vec<f64> = series.iter().map(|(_, v)| f64::from(*v)).collect();
+    let sma_calc = statistics::simple_moving_average(SMA_WINDOW);
+    let smoothed = sma_calc(&raw_f64);
+
+    series
+        .iter()
+        .zip(smoothed)
+        .map(|(&(ts, raw), avg)| (ts, avg.map(|a| a as f32).unwrap_or(raw)))
+        .collect()
+}
+
+/// Jalankan pipeline analitik fungsional secara monadik tanpa mutasi variabel.
 pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     let moisture = window.series(Parameter::Moisture);
     if moisture.is_empty() {
         return Err(SoilError::EmptyDataset);
     }
 
-    let values: Vec<f64> = moisture.iter().map(|(_, v)| f64::from(*v)).collect();
-    let mean_val = statistics::mean(&values).ok_or(SoilError::EmptyDataset)? as f32;
-
     let n = moisture.len() as f32;
     let confidence = Confidence::new(n / 30.0);
 
-    let risks = anomaly::evaluate_risks(mean_val, confidence);
-    let anomalies = anomaly::detect_anomalies(window);
+    let per_param: Vec<(Parameter, Option<f32>, Option<Trend>)> = MONITORED_PARAMETERS
+        .iter()
+        .filter_map(|&param| {
+            let raw = window.series(param);
+            if raw.is_empty() {
+                return None;
+            }
+            let smoothed = smooth_series(&raw);
+            let vals_f64: Vec<f64> = smoothed.iter().map(|(_, v)| f64::from(*v)).collect();
+            let mean = statistics::mean(&vals_f64).map(|avg| avg as f32);
+            let trend = trends::evaluate_trend(param, &smoothed, confidence);
+            Some((param, mean, trend))
+        })
+        .collect();
 
-    let trends = trends::evaluate_trend(Parameter::Moisture, &moisture, confidence)
-        .map(|t| vec![t])
-        .unwrap_or_default();
+    let mean_for = |target: Parameter| -> Option<f32> {
+        per_param
+            .iter()
+            .find_map(|&(param, mean, _)| (param == target).then_some(mean).flatten())
+    };
+
+    let param_label = |param: Parameter| match param {
+        Parameter::Moisture => "mean_moisture_pct",
+        Parameter::Ph => "mean_ph",
+        Parameter::Ec => "mean_ec_ms_cm",
+        Parameter::Temperature => "mean_temperature_c",
+        Parameter::Npk => "mean_npk_pct",
+    };
+
+    let inputs: Vec<String> =
+        [
+            format!("samples={}", moisture.len()),
+            format!("aggregation=sma_{SMA_WINDOW}"),
+        ]
+        .into_iter()
+        .chain(per_param.iter().filter_map(|&(param, mean, _)| {
+            mean.map(|avg| format!("{}={avg:.2}", param_label(param)))
+        }))
+        .collect();
+
+    let mean_moisture = mean_for(Parameter::Moisture).unwrap_or(0.0);
+    let mean_ph = mean_for(Parameter::Ph);
+    let mean_ec = mean_for(Parameter::Ec);
+
+    let trends: Vec<Trend> = per_param
+        .into_iter()
+        .filter_map(|(_, _, trend)| trend)
+        .collect();
+
+    let risks = anomaly::evaluate_risks_full(
+        &anomaly::RiskInputs {
+            mean_moisture,
+            mean_ph,
+            mean_ec,
+        },
+        confidence,
+    );
+    let anomalies = anomaly::detect_anomalies(window);
 
     Ok(AnalysisResult {
         plot_id: window.plot_id,
@@ -39,11 +116,12 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
             source: ID.into(),
             version: VERSION.into(),
             method: "functional_pipeline_m4".into(),
-            inputs: vec![
-                format!("samples={}", moisture.len()),
-                format!("mean_moisture_pct={mean_val:.2}"),
-            ],
+            inputs,
             generated_at: Utc::now(),
         },
     })
 }
+
+#[cfg(test)]
+#[path = "pipeline_tests.rs"]
+mod tests;

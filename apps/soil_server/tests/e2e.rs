@@ -12,6 +12,7 @@ fn raw(device: DeviceId, ts: chrono::DateTime<Utc>, moisture: f32) -> RawReading
         ts,
         moisture_raw: moisture,
         temperature_raw: 27.0,
+        npk_raw: 50.0,
         ph_raw: 4.0,
         ec_raw: 0.5,
     }

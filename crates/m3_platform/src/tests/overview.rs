@@ -2,6 +2,7 @@ use super::*;
 use crate::aggregate::HealthStatus;
 use crate::plots::NewPlot;
 use chrono::{Duration, TimeZone};
+use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{DeviceId, PlotId, QualityFlag};
 
 fn t0() -> DateTime<Utc> {
@@ -26,6 +27,8 @@ fn reading(ts: DateTime<Utc>, moisture: f32, quality: QualityFlag) -> SoilReadin
         ts,
         moisture_pct: moisture,
         temperature_c: 27.0,
+        npk_pct: 52.0,
+        npk_category: NutrientCategory::Ideal,
         ph: 4.0,
         ec_ms_cm: 0.5,
         quality,
@@ -91,6 +94,7 @@ fn series_uses_only_usable_readings() {
     ];
     let o = build_plot_overview(meta(), &readings, None, w);
     assert_eq!(o.series.moisture, vec![Some(50.0), Some(70.0)]);
+    assert_eq!(o.series.npk, vec![Some(52.0), Some(52.0)]);
 }
 
 #[test]

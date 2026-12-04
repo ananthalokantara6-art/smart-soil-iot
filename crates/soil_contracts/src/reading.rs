@@ -9,60 +9,84 @@ use crate::ids::{DeviceId, PlotId};
 pub enum Parameter {
     Moisture,
     Temperature,
+    Npk,
     Ph,
     Ec,
 }
 
-/// Hasil validasi M1 untuk satu pembacaan.
+/// Kategori kondisi NPK berdasarkan persentase dari sensor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NutrientCategory {
+    TooLittle,
+    Ideal,
+    TooMuch,
+}
+
+/// Kualitas pengukuran setelah proses validasi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QualityFlag {
-    /// Lolos kalibrasi, filter noise, dan deteksi outlier.
+    /// Pengukuran memenuhi kriteria kualitas.
     Good,
-    /// Mencurigakan (mis. mendekati batas); boleh dipakai dengan kepercayaan rendah.
+    /// Pengukuran mencurigakan dan perlu diperhatikan.
     Suspect,
-    /// Outlier / sensor rusak; tidak boleh dipakai analitik.
+    /// Pengukuran tidak layak digunakan untuk analitik.
     Bad,
-    /// Sensor sedang dikalibrasi ulang.
+    /// Sensor sedang dikalibrasi.
     Calibrating,
 }
 
-/// Pembacaan mentah dari node, sebelum validasi M1. Satuan = keluaran sensor.
+/// Pembacaan mentah dari node sebelum validasi.
+/// Satuan mengikuti keluaran sensor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawReading {
     pub device_id: DeviceId,
     pub ts: DateTime<Utc>,
     pub moisture_raw: f32,
     pub temperature_raw: f32,
+    pub npk_raw: f32,
     pub ph_raw: f32,
     pub ec_raw: f32,
 }
 
-/// Pembacaan tervalidasi. Inilah data standar yang mengalir M2 -> M3 -> M4.
+/// Pembacaan tanah tervalidasi.
+/// Data standar yang mengalir dari M2 ke M3 dan M4.
 ///
-/// Satuan: kelembapan = % VWC, suhu = derajat Celsius, pH = skala pH, EC = mS/cm.
+/// Satuan:
+/// - Moisture: %
+/// - Temperature: derajat Celsius
+/// - NPK: %
+/// - pH: skala pH
+/// - EC: mS/cm
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoilReading {
     pub device_id: DeviceId,
     pub plot_id: PlotId,
     pub ts: DateTime<Utc>,
+
     pub moisture_pct: f32,
     pub temperature_c: f32,
+    pub npk_pct: f32,
+    pub npk_category: NutrientCategory,
     pub ph: f32,
     pub ec_ms_cm: f32,
+
     pub quality: QualityFlag,
 }
 
 impl SoilReading {
-    /// Boleh dipakai analitik (bukan `Bad` atau `Calibrating`).
+    /// Data dapat digunakan untuk analitik jika kualitasnya Good atau Suspect.
     pub fn is_usable(&self) -> bool {
         matches!(self.quality, QualityFlag::Good | QualityFlag::Suspect)
     }
 
+    /// Mengambil nilai numerik berdasarkan parameter.
     pub fn value(&self, p: Parameter) -> f32 {
         match p {
             Parameter::Moisture => self.moisture_pct,
             Parameter::Temperature => self.temperature_c,
+            Parameter::Npk => self.npk_pct,
             Parameter::Ph => self.ph,
             Parameter::Ec => self.ec_ms_cm,
         }
@@ -79,7 +103,7 @@ pub struct ReadingWindow {
 }
 
 impl ReadingWindow {
-    /// Deret waktu satu parameter, hanya dari pembacaan yang `is_usable`.
+    /// Deret waktu satu parameter, hanya dari pembacaan yang layak digunakan.
     pub fn series(&self, p: Parameter) -> Vec<(DateTime<Utc>, f32)> {
         self.readings
             .iter()

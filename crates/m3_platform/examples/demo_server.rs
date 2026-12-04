@@ -1,8 +1,9 @@
 //Server demo M3 dengan data palsu, agar dashboard bisa dilihat tanpa M1/M2.
 
 use chrono::{Duration, Utc};
+use m3_platform::devices::DeviceMeta;
 use m3_platform::plots::{NewPlot, PlotMeta};
-use m3_platform::{api, MemoryPlatform};
+use m3_platform::{api, SqlitePlatform};
 use soil_contracts::mock::FakeSensorGenerator;
 use soil_contracts::{Alert, AlertLevel, AlertSink, DeviceId, PlotId, Provenance, QualityFlag};
 use std::sync::Arc;
@@ -19,14 +20,14 @@ fn plot(name: &str, lat: f64, lon: f64, ha: f64, plant: &str) -> PlotMeta {
 }
 
 fn seed(
-    platform: &MemoryPlatform,
+    platform: &SqlitePlatform,
+    device: DeviceId,
     plot_id: PlotId,
     seed: u64,
     moisture_shift: f32,
     silent_minutes: i64,
 ) {
     let mut generator = FakeSensorGenerator::new(seed);
-    let device = DeviceId::new();
     let now = Utc::now();
     for i in (silent_minutes / 10..=288).rev() {
         let ts = now - Duration::minutes(i * 10);
@@ -39,7 +40,9 @@ fn seed(
         if i > 0 && i % 97 == 0 {
             r.quality = QualityFlag::Bad;
         }
-        let _ = platform.ingest_checked(r);
+        platform
+            .ingest_checked(r)
+            .expect("gagal menyimpan data sensor demo");
     }
 }
 
@@ -62,12 +65,54 @@ fn alert(plot_id: PlotId, level: AlertLevel, message: &str, minutes_ago: i64) ->
 
 #[tokio::main]
 async fn main() {
-    let platform = Arc::new(MemoryPlatform::new());
-    let a = plot("Petak A (Nanas)", -0.5021, 117.1536, 1.5, "nanas");
-    let b = plot("Petak B (Padi)", -0.5068, 117.1612, 2.2, "padi");
-    for (meta, seed_no, shift, silent) in [(&a, 1, 0.0, 0), (&b, 2, 22.0, 45)] {
+    let platform = Arc::new(SqlitePlatform::open_in_memory().expect("buka database"));
+    let a = plot("Petak Nanas Gambut Blok A", -2.2083, 113.9167, 1.5, "nanas");
+    let b = plot(
+        "Petak Padi Rawa Gambut Blok B",
+        -2.2150,
+        113.9220,
+        2.2,
+        "padi-gambut",
+    );
+    let device_a = DeviceId::new();
+    let device_b = DeviceId::new();
+
+    for (meta, device, seed_no, shift, silent, name, ext_id) in [
+        (
+            &a,
+            device_a,
+            1,
+            0.0,
+            0,
+            "Node Sensor Gambut Blok A",
+            "ESP32-GAMBUT-01",
+        ),
+        (
+            &b,
+            device_b,
+            2,
+            22.0,
+            45,
+            "Node Sensor Gambut Blok B",
+            "ESP32-GAMBUT-02",
+        ),
+    ] {
         platform.register_plot(meta.clone()).expect("simpan petak");
-        seed(&platform, meta.plot_id, seed_no, shift, silent);
+
+        platform
+            .register_device(DeviceMeta {
+                device_id: device,
+                external_id: Some(ext_id.into()),
+                name: name.into(),
+                region: Some("Kalimantan".into()),
+                latitude: meta.latitude,
+                longitude: meta.longitude,
+                plot_id: Some(meta.plot_id),
+                plant: meta.plant.clone(),
+            })
+            .expect("simpan perangkat");
+
+        seed(&platform, device, meta.plot_id, seed_no, shift, silent);
     }
     for al in [
         alert(

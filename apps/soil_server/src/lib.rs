@@ -14,13 +14,13 @@ use soil_contracts::{
 
 use m1_sensing::RangeValidator;
 use m2_gateway::{Gateway, StaticDirectory};
-use m3_platform::MemoryPlatform;
+use m3_platform::SqlitePlatform;
 use m4_analytics::ThresholdAnalyzer;
 use m5_expert::BasicRuleEvaluator;
 use m6_plugin::PluginRegistry;
 
 pub struct App {
-    pub platform: Arc<MemoryPlatform>,
+    pub platform: Arc<SqlitePlatform>,
     pub registry: PluginRegistry,
     gateway: Gateway,
     plot_id: PlotId,
@@ -29,8 +29,22 @@ pub struct App {
 impl App {
     /// Membangun aplikasi dengan satu perangkat, satu pemilik, dan satu petak.
     pub fn new(device: DeviceId, owner: UserId, plot_id: PlotId) -> Result<Self> {
-        let platform = Arc::new(MemoryPlatform::new());
+        Self::with_platform(
+            device,
+            owner,
+            plot_id,
+            Arc::new(SqlitePlatform::open_in_memory()?),
+        )
+    }
 
+    /// Sama seperti `new`, tetapi memakai database yang sudah dibuka
+    /// (mis. `SqlitePlatform::open("soil.db")`).
+    pub fn with_platform(
+        device: DeviceId,
+        owner: UserId,
+        plot_id: PlotId,
+        platform: Arc<SqlitePlatform>,
+    ) -> Result<Self> {
         let mut directory = StaticDirectory::new();
         directory.register(device, owner, plot_id);
 
