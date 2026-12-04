@@ -75,6 +75,7 @@ td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertic
       <label>Temperature (&deg;C) <input type="number" id="temperature" value="27" step="0.5"></label>
       <label>pH <input type="number" id="ph" value="4.2" min="0" max="14" step="0.1"></label>
       <label>EC (mS/cm) <input type="number" id="ec" value="0.6" min="0" step="0.1"></label>
+      <label>NPK (%) <input type="number" id="npk" value="50" min="0" max="100" step="1"></label>
       <label>Samples <input type="number" id="samples" value="30" min="1" max="500" step="1"></label>
       <label>Plant <input type="text" id="plant" value="nanas"></label>
       <label>Growth stage
@@ -229,16 +230,22 @@ function buildWindow() {
   const device = uuid();
   const now = Date.now();
   const jitter = (v, s) => v + (Math.random() - 0.5) * s;
-  const readings = Array.from({length: n}, (_, i) => ({
-    device_id: device,
-    plot_id: plot,
-    ts: new Date(now - (n - i) * 60000).toISOString(),
-    moisture_pct: Math.min(100, Math.max(0, jitter(Number($("moisture").value), 2))),
-    temperature_c: jitter(Number($("temperature").value), 0.6),
-    ph: jitter(Number($("ph").value), 0.1),
-    ec_ms_cm: Math.max(0, jitter(Number($("ec").value), 0.05)),
-    quality: "good",
-  }));
+  const npkCategory = (pct) => pct < 33.3 ? "too_little" : pct <= 66.6 ? "ideal" : "too_much";
+  const readings = Array.from({length: n}, (_, i) => {
+    const npk = Math.min(100, Math.max(0, jitter(Number($("npk").value), 2)));
+    return {
+      device_id: device,
+      plot_id: plot,
+      ts: new Date(now - (n - i) * 60000).toISOString(),
+      moisture_pct: Math.min(100, Math.max(0, jitter(Number($("moisture").value), 2))),
+      temperature_c: jitter(Number($("temperature").value), 0.6),
+      npk_pct: npk,
+      npk_category: npkCategory(npk),
+      ph: jitter(Number($("ph").value), 0.1),
+      ec_ms_cm: Math.max(0, jitter(Number($("ec").value), 0.05)),
+      quality: "good",
+    };
+  });
   return {plot_id: plot, from: readings[0].ts, to: new Date(now).toISOString(), readings};
 }
 

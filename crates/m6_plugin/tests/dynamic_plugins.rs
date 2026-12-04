@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Duration, Utc};
 use m6_plugin::{NativeLoader, PluginManager, PluginState, SourceBuilder};
+use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{
     DeviceId, GrowthStage, PlantId, PlotId, QualityFlag, ReadingWindow, RiskKind, RiskLevel,
     SoilReading,
@@ -69,6 +70,8 @@ fn wet_window() -> ReadingWindow {
                 ts: start + Duration::minutes(i),
                 moisture_pct: 90.0 + (i % 3) as f32 * 0.5,
                 temperature_c: 27.0,
+                npk_pct: 50.0,
+                npk_category: NutrientCategory::Ideal,
                 ph: 4.5,
                 ec_ms_cm: 0.5,
                 quality: QualityFlag::Good,
