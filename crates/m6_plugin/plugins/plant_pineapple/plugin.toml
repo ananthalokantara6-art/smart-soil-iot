@@ -1,0 +1,8 @@
+id = "m6.plant_pineapple"
+name = "Pineapple plant module"
+version = "0.1.0"
+kind = "plant_module"
+description = "Stage-aware rules for pineapple on peat soil"
+requires_contracts_major = 0
+library = "plant_pineapple"
+source = "."
