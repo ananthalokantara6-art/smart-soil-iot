@@ -27,11 +27,13 @@ pub use analysis::{
     RiskScore, Trend, TrendDirection,
 };
 pub use error::{ContractError, Result};
-pub use expert::{GrowthStage, Priority, Recommendation, RuleRef};
+pub use expert::{
+    GrowthStage, PlantProfile, Priority, Recommendation, RuleCondition, RuleRef, TreatmentRule,
+};
 pub use ids::{DeviceId, PlantId, PlotId, UserId};
 pub use plugin::{Plugin, PluginHost, PluginKind, PluginMeta};
 pub use ports::{
-    AlertSink, Analyzer, DeviceDirectory, ReadingSink, ReadingSource, ReadingValidator,
-    RuleEvaluator,
+    AlertSink, Analyzer, DeviceDirectory, PlantCatalog, ReadingSink, ReadingSource,
+    ReadingValidator, RuleEvaluator, RuleRepository,
 };
 pub use reading::{Parameter, QualityFlag, RawReading, ReadingWindow, SoilReading};

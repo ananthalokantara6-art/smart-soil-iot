@@ -35,11 +35,11 @@ fn main() -> ! {
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::default());
     let peripherals = esp_hal::init(config);
 
-    // --- 1. Inisialisasi ADC1 bersama (D34 Moisture, D35 pH, D33 TDS/EC) ---
+    // --- 1. Inisialisasi ADC1 bersama (D34 Moisture, D35 pH, D32 TDS/EC) ---
     let mut adc1_config = AdcConfig::new();
     let moisture_pin = adc1_config.enable_pin(peripherals.GPIO34, Attenuation::_11dB);
     let ph_pin = adc1_config.enable_pin(peripherals.GPIO35, Attenuation::_11dB);
-    let tds_pin = adc1_config.enable_pin(peripherals.GPIO33, Attenuation::_11dB);
+    let tds_pin = adc1_config.enable_pin(peripherals.GPIO32, Attenuation::_11dB);
     let mut adc1 = Adc::new(peripherals.ADC1, adc1_config);
 
     // --- 2. Inisialisasi seluruh modul sensor ---
@@ -99,7 +99,7 @@ fn main() -> ! {
 
         if actions.take_snapshot {
             let ph_reading = ph_dms.read_and_stop(&mut adc1);
-            let temp_reading = if state.can_read_ds18b20() {
+            let temp_reading = if actions.read_ds18b20 {
                 ds18b20.read_temperature()
             } else {
                 None
