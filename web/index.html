@@ -3,119 +3,709 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smart Soil IoT - Pemantauan Lahan Gambut</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Smart Soil IoT</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="mtop">
-  <svg class="mlogo" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#d8e3c4" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/></svg>
-  <div class="mt"><b>Smart Soil IoT</b><span>Pemantauan Lahan Gambut</span></div>
-  <span class="live"><i></i><em id="updTxt2">-</em></span>
-  <button id="btnMuat2" type="button" class="icon" aria-label="Muat ulang data"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></button>
-</header>
-<aside class="side" id="side">
-  <button id="btnSide" type="button" class="collapse" aria-label="Perkecil menu samping" aria-expanded="true" title="Perkecil menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
-  <div class="brand">
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/></svg>
-    <b>Smart Soil IoT</b><span class="sub">Pemantauan Lahan Gambut</span>
-  </div>
-  <nav id="nav">
-    <a href="#ringkasan" class="on" title="Dashboard"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg><span class="lbl">Dashboard</span></a>
-    <a href="#petak" title="Petak &amp; Perangkat"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg><span class="lbl">Petak &amp; Perangkat</span></a>
-    <a href="#grafik" title="Grafik Tren"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9"/></svg><span class="lbl">Grafik Tren</span></a>
-    <a href="#peta" class="extra" title="Peta Status"><svg viewBox="0 0 24 24"><path d="M3 3h4v4H3zM10 3h4v4h-4zM17 3h4v4h-4zM3 10h4v4H3zM10 10h4v4h-4zM17 10h4v4h-4z"/></svg><span class="lbl">Peta Status</span></a>
-    <a href="#banding" class="extra" title="Perbandingan"><svg viewBox="0 0 24 24"><path d="M6 20V10M12 20V4M18 20v-7"/></svg><span class="lbl">Perbandingan</span></a>
-    <a href="#peringatan" title="Peringatan"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/></svg><span class="lbl">Peringatan</span></a>
-    <a href="#tentang" class="extra" title="Tentang"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span class="lbl">Tentang</span></a>
-    <button id="btnMore" type="button" class="more" aria-haspopup="true" aria-expanded="false" aria-controls="moreSheet"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span class="lbl">Lainnya</span></button>
-  </nav>
-</aside>
+<div id="app" v-cloak>
+  <!-- ==================== GERBANG LOGIN (AUTENTIKASI BACKEND MODUL 2) ==================== -->
+  <div v-if="!authUser" class="login-shell">
+    <div class="login-card">
+      <div class="login-head">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/>
+            <path d="M12 21v-5"/>
+          </svg>
+        </span>
+        <h1>Smart Soil IoT</h1>
+        <p>Pemantauan Lahan Gambut &bull; Autentikasi RBAC Modul 2</p>
+      </div>
 
-<div id="moreBackdrop" class="backdrop" hidden></div>
-<div id="moreSheet" class="sheet" role="menu" aria-label="Menu lainnya" hidden></div>
+      <form class="m2-form" @submit.prevent="login">
+        <div class="m2-field">
+          <label for="loginUsername">Username</label>
+          <input id="loginUsername" v-model="loginUsername" type="text" placeholder="Masukkan username" autocomplete="username" required />
+        </div>
+        <div class="m2-field">
+          <label for="loginPassword">Password</label>
+          <input id="loginPassword" v-model="loginPassword" type="password" placeholder="Masukkan password" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="m2-btn-primary" :disabled="loginBusy">
+          {{ loginBusy ? 'Memverifikasi...' : 'Masuk' }}
+        </button>
+      </form>
 
-<div class="content">
-  <div class="bar">
-    <div class="card filters">
-      <div class="fld"><label for="selPetak">Petak</label><select id="selPetak"></select></div>
-      <div class="fld"><label for="selRentang">Rentang</label>
-        <select id="selRentang">
-          <option value="1">1 jam</option><option value="6">6 jam</option>
-          <option value="24" selected>24 jam</option><option value="168">7 hari</option>
-        </select></div>
-      <div class="acts">
-        <button id="btnReset" type="button" class="ghost" aria-label="Reset filter"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5"/></svg><span class="rt">Reset</span></button>
-        <button id="btnMuat" type="button" class="primary">Muat ulang</button>
+      <div v-if="loginError" class="banner error" style="margin-top:14px;" role="alert">{{ loginError }}</div>
+
+      <div class="login-theme-row">
+        <button type="button" class="btn btn-theme" @click="toggleTheme">
+          <span class="btn-label">{{ theme === 'dark' ? 'Tema Terang' : 'Tema Gelap' }}</span>
+        </button>
       </div>
     </div>
-    <div class="card period">
-      <small>Periode terpilih</small>
-      <b id="periodTxt">24 jam terakhir</b>
-      <span class="live"><i></i>Aktif · <em id="updTxt">-</em></span>
-    </div>
   </div>
 
-  <div id="banner" class="banner" role="status" hidden></div>
-
-  <section id="ringkasan">
-    <div id="hero" class="hero" aria-live="polite"></div>
-    <h2 class="hk">Parameter terkini</h2>
-    <div id="kpi" class="grid kpi">Memuat...</div>
-    <details class="bts"><summary>Lihat batas status</summary><p id="batas" class="note"></p></details>
-  </section>
-
-  <section id="petak">
-    <h2>Petak dan status perangkat</h2>
-    <div id="petakList" class="grid"></div>
-  </section>
-
-  <section id="grafik" class="card">
-    <h2>Grafik tren</h2>
-    <div class="chips" role="tablist" aria-label="Parameter"></div>
-    <div id="legend" class="legend"></div>
-    <div class="scroll"><canvas id="chart" height="280"></canvas></div>
-  </section>
-
-  <section id="peta" class="card">
-    <h2>Peta status per jam</h2>
-    <div class="chips" role="tablist" aria-label="Parameter"></div>
-    <div id="heat" class="heat"></div>
-    <div class="legend key"><span><i class="l0"></i>Aman</span><span><i class="l1"></i>Waspada</span><span><i class="l2"></i>Bahaya</span></div>
-  </section>
-
-  <section id="banding" class="two">
-    <div class="card">
-      <h2>Perbandingan antar petak</h2>
-      <div class="row"><label for="selParam">Parameter</label><select id="selParam"></select></div>
-      <div id="bars" class="bars"></div>
+  <!-- ==================== DASHBOARD TERPADU (UI M3 VUE 3 + KONTROL RBAC M2) ==================== -->
+  <div v-else class="app-shell">
+  <aside class="sidebar" :class="{ open: sidebarOpen }" aria-label="Navigasi utama">
+    <div class="sidebar-brand">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.5 3-6 6-10z"/>
+          <path d="M12 21v-5"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>Smart Soil IoT</h1>
+      </div>
+      <button type="button" class="sidebar-close" @click="sidebarOpen = false" aria-label="Tutup menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
     </div>
-    <div class="card">
-      <h2>Komposisi status</h2>
-      <div id="donut" class="donutbox"></div>
+
+    <nav class="side-nav" role="tablist" aria-label="Navigasi dashboard">
+      <button v-for="t in visibleTabs" :key="t.key" type="button" class="side-link"
+        :class="{ active: tab === t.key }" role="tab" :aria-selected="tab === t.key"
+        @click="setTab(t.key)">
+        <svg class="side-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path :d="t.icon"/>
+        </svg>
+        <span>{{ t.label }}</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-user">
+      <div class="sidebar-user-meta">
+        <strong>{{ authUser.username }}</strong>
+        <span>Peran: {{ authUser.role }}</span>
+      </div>
+      <button type="button" class="btn-logout" @click="logout">Keluar</button>
     </div>
-  </section>
+  </aside>
 
-  <section id="peringatan" class="card">
-    <h2>Riwayat peringatan</h2>
-    <div class="row"><label for="selLevel">Level minimum</label>
-      <select id="selLevel"><option value="0">Semua</option><option value="1">Waspada</option><option value="2">Bahaya</option></select></div>
-    <div class="scroll"><table>
-      <thead><tr><th>#</th><th>Waktu</th><th>Petak</th><th>Pesan</th><th>Level</th><th>Aksi</th></tr></thead>
-      <tbody id="alertBody"></tbody>
-    </table></div>
-  </section>
+  <div class="sidebar-backdrop" v-if="sidebarOpen" @click="sidebarOpen = false"></div>
 
-  <section id="tentang" class="card">
-    <h2>Tentang</h2>
-    <p>Smart Soil IoT memantau kelembapan, suhu, pH, dan EC lahan gambut. Halaman ini adalah Modul 3 (platform data dan visualisasi).</p>
-    <h3>Pengembang</h3>
-    <ul class="devs">
-      <li><b>Nama pengembang</b> · <a href="mailto:email.publik@example.com">email.publik@example.com</a> · Modul 3 (Platform &amp; Web)</li>
-    </ul>
-    <p class="note">Ganti dengan nama dan email publik yang akan dipakai (bukan email kampus). Tampilkan hanya modul yang boleh dipublikasikan.</p>
-  </section>
+  <div class="main-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="menu-toggle" @click="sidebarOpen = true" aria-label="Buka menu" :aria-expanded="sidebarOpen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
+        <div class="topbar-title">
+          <span class="eyebrow">Dashboard</span>
+          <strong>{{ activeTabLabel }}</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="updated-chip" v-if="updatedAt" title="Waktu pembaruan data terakhir">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>
+          </svg>
+          <span>Diperbarui {{ formatDateTime(updatedAt) }}</span>
+        </span>
+
+        <button type="button" class="btn btn-theme" @click="toggleTheme"
+          :aria-label="theme === 'dark' ? 'Aktifkan tema terang' : 'Aktifkan tema gelap'"
+          :title="theme === 'dark' ? 'Tema terang' : 'Tema gelap'">
+          <svg v-if="theme === 'dark'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+          </svg>
+          <span class="btn-label">{{ theme === 'dark' ? 'Terang' : 'Gelap' }}</span>
+        </button>
+
+        <button type="button" class="btn btn-refresh" @click="refresh" :disabled="isLoading" aria-label="Muat ulang data">
+          <svg :class="{ spinning: isLoading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 11a8 8 0 1 0-2.3 5.7"/>
+            <path d="M20 4v7h-7"/>
+          </svg>
+          <span class="btn-label">{{ isLoading ? 'Memuat...' : 'Muat ulang' }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="toolbar" v-if="showGlobalRange" role="group" aria-label="Rentang tanggal dan jam, maksimal 1 tahun">
+      <div class="toolbar-controls">
+        <label class="date-box">
+          <span>Dari</span>
+          <input type="datetime-local" v-model="fromInput" :max="maxDateTime" aria-label="Tanggal dan jam mulai">
+        </label>
+        <label class="date-box">
+          <span>Sampai</span>
+          <input type="datetime-local" v-model="toInput" :max="maxDateTime" aria-label="Tanggal dan jam akhir">
+        </label>
+        <button type="button" class="btn btn-apply" @click="applyRange" :disabled="!!rangeError || isLoading">Terapkan</button>
+      </div>
+      <p class="toolbar-hint error" v-if="rangeError" role="alert">{{ rangeError }}</p>
+      <p class="toolbar-hint" v-else><span>Rentang aktif: {{ rangeInfo.label }} <em>(maks. 1 tahun)</em></span></p>
+    </div>
+
+    <main class="app-main">
+    <!-- Banner untuk muat ulang saat data sudah ada -->
+    <div class="banner loading" v-if="isLoading && viewState === 'ready'" role="status">
+      <span class="spinner" aria-hidden="true"></span> Memuat data...
+    </div>
+    <div class="banner error" v-if="error && viewState === 'ready'" role="alert">
+      <span><strong>Data gagal dimuat.</strong> {{ error }}</span>
+      <button type="button" class="btn-retry sm" @click="refresh">Coba lagi</button>
+    </div>
+
+    <!-- UI STATE: loading / error / empty -->
+    <div class="state-view" v-if="viewState !== 'ready'">
+      <div v-if="viewState === 'loading'" class="skeleton-view" role="status" aria-live="polite" aria-busy="true">
+        <span class="sr-only">Memuat data...</span>
+        <div class="sk sk-title"></div>
+        <div class="sk-stats"><div class="sk sk-stat" v-for="n in 4" :key="'s' + n"></div></div>
+        <div class="sk-grid"><div class="sk sk-card" v-for="n in 6" :key="'c' + n"></div></div>
+      </div>
+
+      <div v-else-if="viewState === 'error'" class="state-card error" role="alert">
+        <span class="state-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+        </span>
+        <h2>Data gagal dimuat</h2>
+        <p>{{ error }}</p>
+        <button type="button" class="btn-retry" @click="refresh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+          Coba lagi
+        </button>
+      </div>
+
+      <div v-else class="state-card empty">
+        <span class="state-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M9 9l6 3M15 9l-6 3"/></svg>
+        </span>
+        <h2>Belum ada perangkat terdaftar</h2>
+        <p>Jalankan demo_server atau kirim data lewat API M2 agar device dan pembacaan tanah muncul di dashboard.</p>
+        <button type="button" class="btn-retry" @click="refresh">Muat ulang</button>
+      </div>
+    </div>
+
+    <!-- TAB 1: RINGKASAN -->
+    <section v-show="tab === 'ringkasan' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Ringkasan Kondisi Tanah</h1>
+          <p class="muted">Ringkasan semua device: status, KPI, dan metadata lokasi. Buka riwayat untuk melihat tren tiap device.</p>
+        </div>
+        <div class="updated" v-if="updatedAt">Diperbarui {{ formatDateTime(updatedAt) }}</div>
+      </div>
+
+      <div class="summary-list">
+        <div class="summary-layout" v-for="row in conditionRows" :key="row.device.device_id">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>{{ row.device.name }}</h2>
+                <p class="muted small">ID device: <code>{{ externalId(row.device) }}</code> &middot; {{ row.status.text }}</p>
+              </div>
+              <div class="summary-actions">
+                <div class="badge-row">
+                  <span class="tag" :class="row.status.cls">{{ row.status.text }}</span>
+                  <span class="tag" :class="row.quality.cls">{{ row.quality.text }}</span>
+                  <span v-if="row.npk" class="tag" :class="row.npk.cls">{{ row.npk.text }}</span>
+                </div>
+                <button type="button" class="cond-link-btn" @click="openDevice(row.device.device_id)">
+                  Lihat riwayat <span aria-hidden="true">&rarr;</span>
+                </button>
+              </div>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi-card" v-for="m in row.metrics" :key="m.key">
+                <span class="metric-label">{{ param[m.key].label }}</span>
+                <strong class="kpi-value">{{ formatValue(m.key, m.value) }}</strong>
+                <span class="tag" :class="m.level.cls">{{ m.level.text }}</span>
+                <span class="kpi-threshold">{{ thresholdText(m.key) }}</span>
+              </div>
+            </div>
+            <p class="muted small" v-if="!row.latest">Belum ada pembacaan layak pakai untuk device ini.</p>
+          </div>
+
+          <aside class="card">
+            <h3>Lokasi &amp; Metadata</h3>
+            <dl class="meta-list">
+              <div class="meta-row"><dt>Wilayah</dt><dd>{{ row.device.region || '\u2014' }}</dd></div>
+              <div class="meta-row"><dt>Koordinat</dt><dd>{{ coordinates(row.device) }}</dd></div>
+              <div class="meta-row"><dt>Tanaman</dt><dd>{{ plantName(row.device) }}</dd></div>
+              <div class="meta-row"><dt>Plot / lahan</dt><dd>{{ row.plot ? row.plot.name : '\u2014' }}</dd></div>
+              <div class="meta-row"><dt>Luas lahan</dt><dd>{{ row.plot ? formatArea(row.plot.area_ha) : '\u2014' }}</dd></div>
+              <div class="meta-row"><dt>ID eksternal</dt><dd><code>{{ externalId(row.device) }}</code></dd></div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DETAIL DEVICE -->
+    <section v-show="tab === 'detail' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Detail Device</h1>
+          <p class="muted">Lihat KPI, metadata lokasi, riwayat, dan tren satu device. Pilih device lain lewat dropdown.</p>
+        </div>
+        <div class="detail-actions">
+          <label class="field detail-device-field">
+            <span>Device</span>
+            <select v-model="selectedDeviceId" aria-label="Pilih device untuk detail">
+              <option v-for="d in devices" :key="d.device_id" :value="d.device_id">{{ d.name }} ({{ externalId(d) }})</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-back" @click="setTab('ringkasan')">
+            <span aria-hidden="true">&larr;</span> Kembali
+          </button>
+        </div>
+      </div>
+      <div class="summary-layout" v-if="selectedRow">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>{{ selectedRow.device.name }}</h2>
+              <p class="muted small">ID device: <code>{{ externalId(selectedRow.device) }}</code> &middot; {{ selectedRow.status.text }}</p>
+            </div>
+            <div class="badge-row">
+              <span class="tag" :class="selectedRow.status.cls">{{ selectedRow.status.text }}</span>
+              <span class="tag" :class="selectedQuality.cls">{{ selectedQuality.text }}</span>
+              <span v-if="selectedNpk" class="tag" :class="selectedNpk.cls">{{ selectedNpk.text }}</span>
+            </div>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-card" v-for="m in selectedRow.metrics" :key="m.key">
+              <span class="metric-label">{{ param[m.key].label }}</span>
+              <strong class="kpi-value">{{ formatValue(m.key, m.value) }}</strong>
+              <span class="tag" :class="m.level.cls">{{ m.level.text }}</span>
+              <span class="kpi-threshold">{{ thresholdText(m.key) }}</span>
+            </div>
+          </div>
+          <p class="muted small" v-if="!selectedRow.latest">Belum ada pembacaan layak pakai untuk device ini.</p>
+        </div>
+
+        <aside class="card">
+          <h3>Lokasi &amp; Metadata</h3>
+          <dl class="meta-list">
+            <div class="meta-row"><dt>Wilayah</dt><dd>{{ selectedRow.device.region || '\u2014' }}</dd></div>
+            <div class="meta-row"><dt>Koordinat</dt><dd>{{ coordinates(selectedRow.device) }}</dd></div>
+            <div class="meta-row"><dt>Tanaman</dt><dd>{{ plantName(selectedRow.device) }}</dd></div>
+            <div class="meta-row"><dt>Plot / lahan</dt><dd>{{ selectedPlot ? selectedPlot.name : '\u2014' }}</dd></div>
+            <div class="meta-row"><dt>Luas lahan</dt><dd>{{ selectedPlot ? formatArea(selectedPlot.area_ha) : '\u2014' }}</dd></div>
+            <div class="meta-row"><dt>ID eksternal</dt><dd><code>{{ externalId(selectedRow.device) }}</code></dd></div>
+          </dl>
+        </aside>
+      </div>
+
+      <div class="card chart-card" v-if="selectedRow">
+        <div class="card-head">
+          <div>
+            <h2>Riwayat {{ param[selectedParam].label }}</h2>
+            <p class="muted small">{{ rangeInfo.label }} &middot; agregasi {{ intervalText }} &middot; {{ detailSeries && detailSeries.buckets ? detailSeries.buckets.length : 0 }} titik</p>
+          </div>
+          <div class="segmented" role="tablist" aria-label="Parameter grafik">
+            <button v-for="k in metricKeys" :key="k" type="button"
+              :class="{ active: selectedParam === k }" @click="selectedParam = k">{{ param[k].short }}</button>
+          </div>
+        </div>
+        <div class="trend-row" v-if="selectedTrend">
+          <span class="trend" :class="selectedTrend.cls">{{ selectedTrend.icon }} {{ selectedTrend.label }}</span>
+          <span>Selisih: <b>{{ selectedTrend.delta }}</b></span>
+          <span>Perubahan: <b>{{ selectedTrend.percent }}</b></span>
+          <span class="muted small">Dihitung dari bucket pertama dan terakhir pada rentang ini.</span>
+        </div>
+        <div class="trend-row" v-else-if="detailSeries">
+          <span class="tag none">Tren belum tersedia</span>
+          <span class="muted small">Butuh minimal dua bucket berisi data.</span>
+        </div>
+        <div class="chart-wrap">
+          <canvas ref="historyChart" aria-label="Grafik riwayat nilai rata-rata parameter"></canvas>
+          <div v-if="!historyHasData" class="chart-empty">Belum ada data pada rentang ini.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PERBANDINGAN DEVICE -->
+    <section v-show="tab === 'banding' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Perbandingan Device</h1>
+          <p class="muted">Bandingkan semua device dalam satu grafik. Pilih satu parameter agar skala dan satuannya tidak tercampur.</p>
+        </div>
+        <div class="updated">{{ rangeInfo.label }}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Perbandingan {{ param[compareParam].label }}</h2>
+            <p class="muted small">{{ devices.length }} device &middot; semua device ditumpuk dalam satu grafik &middot; {{ rangeInfo.label }}</p>
+          </div>
+          <div class="segmented" role="tablist" aria-label="Parameter perbandingan">
+            <button v-for="k in metricKeys" :key="k" type="button"
+              :class="{ active: compareParam === k }" @click="compareParam = k">{{ param[k].short }}</button>
+          </div>
+        </div>
+        <div class="chart-wrap compare-chart">
+          <canvas ref="compareChart" aria-label="Grafik perbandingan beberapa device"></canvas>
+          <div v-if="!compareHasData" class="chart-empty">Belum ada data perbandingan pada rentang ini.</div>
+        </div>
+        <p class="compare-note">Setiap device ditampilkan sebagai satu garis. Parameter dipilih satu per satu agar skalanya tidak tercampur.</p>
+      </div>
+    </section>
+    <!-- TAB 4: PERINGATAN -->
+    <section v-show="tab === 'peringatan' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Riwayat Peringatan</h1>
+          <p class="muted">Pantau peringatan dari seluruh device. Gunakan filter level, device, dan rentang tanggal untuk menemukan kejadian yang ingin ditinjau. Riwayat tersedia maksimal 1 tahun.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="filters">
+          <label class="field">
+            <span>Level</span>
+            <select v-model="alertLevelFilter">
+              <option value="all">Semua level</option>
+              <option value="info">Info</option>
+              <option value="warning">Waspada</option>
+              <option value="critical">Bahaya</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Device</span>
+            <select v-model="alertDeviceFilter">
+              <option value="all">Semua device</option>
+              <option v-for="d in devices" :key="d.device_id" :value="d.device_id">{{ d.name }} ({{ externalId(d) }})</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Dari</span>
+            <input type="datetime-local" v-model="alertFromInput" :max="maxDateTime" aria-label="Tanggal dan jam awal peringatan">
+          </label>
+          <label class="field">
+            <span>Sampai</span>
+            <input type="datetime-local" v-model="alertToInput" :max="maxDateTime" aria-label="Tanggal dan jam akhir peringatan">
+          </label>
+          <div class="alert-count">{{ filteredAlerts.length }} peringatan</div>
+        </div>
+        <p class="range-hint error" v-if="alertRangeError">{{ alertRangeError }}</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Waktu</th><th>Device</th><th>Pesan</th><th>Level</th><th>Sumber analisis</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="a in filteredAlerts" :key="a.ts + '|' + a.plot_id + '|' + a.message">
+                <td class="nowrap">{{ formatDateTime(a.ts) }}</td>
+                <td>
+                  <b>{{ alertDeviceLabel(a) }}</b>
+                  <div class="muted small">Lokasi: {{ plotNameFor(a.plot_id) }}</div>
+                </td>
+                <td>{{ a.message }}</td>
+                <td><span class="tag" :class="alertLevelMeta(a.level).cls">{{ alertLevelMeta(a.level).text }}</span></td>
+                <td class="provenance">
+                  <b>{{ a.provenance.source }}</b> <span class="muted">v{{ a.provenance.version }}</span>
+                  <div>{{ a.provenance.method }}</div>
+                  <div v-if="a.provenance.inputs && a.provenance.inputs.length" class="muted small">{{ a.provenance.inputs.join(' \u00b7 ') }}</div>
+                  <div class="muted small">Dibuat {{ formatDateTime(a.provenance.generated_at) }}</div>
+                </td>
+              </tr>
+              <tr v-if="!filteredAlerts.length"><td colspan="5" class="empty-cell">Tidak ada peringatan pada filter ini.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <!-- TAB 5: STATUS DEVICE -->
+    <section v-show="tab === 'status' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Status Device &amp; Kesehatan Sensor</h1>
+          <p class="muted">Status dihitung API dari pembacaan 24 jam terakhir. Baterai dan kekuatan sinyal tidak ditampilkan karena tidak tersedia di API.</p>
+        </div>
+      </div>
+
+      <div class="overview-grid">
+        <!-- Kartu Health -->
+        <article class="card health-card" aria-label="Kesehatan keseluruhan">
+          <h2>Health keseluruhan</h2>
+          <div class="health-hero">
+            <div class="health-ring" :style="{ '--p': avgHealth, '--c': avgHealthColor }" role="img" :aria-label="'Rata-rata kesehatan ' + avgHealth + ' persen'">
+              <b>{{ avgHealth }}%</b>
+            </div>
+            <div class="health-hero-text">
+              <span class="tag" :class="healthVerdict.cls">{{ healthVerdict.text }}</span>
+              <p class="muted small">Rata-rata skor kesehatan dari {{ devices.length }} device.</p>
+            </div>
+          </div>
+          <ul class="band-list">
+            <li><span class="band-dot ok"></span>Sehat (&ge; 70%)<b>{{ statusSummary.bands.good }}</b></li>
+            <li><span class="band-dot warn"></span>Perlu perhatian (40&ndash;69%)<b>{{ statusSummary.bands.fair }}</b></li>
+            <li><span class="band-dot bad"></span>Kritis (&lt; 40%)<b>{{ statusSummary.bands.poor }}</b></li>
+          </ul>
+        </article>
+
+        <!-- Status Koneksi -->
+        <article class="card" aria-label="Ringkasan status koneksi">
+          <h2>Status koneksi</h2>
+          <div class="conn-summary">
+            <div class="conn-tile ok"><span class="conn-badge ok"><i></i>Online</span><strong>{{ statusCounts.online }}</strong><small>Data masuk normal</small></div>
+            <div class="conn-tile warn"><span class="conn-badge warn"><i></i>Tertunda</span><strong>{{ statusCounts.stale }}</strong><small>Data terlambat</small></div>
+            <div class="conn-tile bad"><span class="conn-badge bad"><i></i>Offline</span><strong>{{ statusCounts.offline }}</strong><small>Tidak mengirim data</small></div>
+            <div class="conn-tile none"><span class="conn-badge none"><i></i>Belum ada data</span><strong>{{ statusCounts.no_data }}</strong><small>Belum pernah terbaca</small></div>
+          </div>
+        </article>
+
+        <!-- Suspect / Unusable -->
+        <article class="card" aria-label="Ringkasan kualitas data">
+          <h2>Kualitas data</h2>
+          <div class="dq-summary">
+            <div class="dq-tile warn">
+              <span class="tag warn">Suspect</span>
+              <strong>{{ statusSummary.suspectDevices }}</strong>
+              <small>device &ge; {{ SUSPECT_LIMIT }}% data mencurigakan &middot; rata-rata {{ statusSummary.avgSuspect }}%</small>
+            </div>
+            <div class="dq-tile bad">
+              <span class="tag bad">Unusable</span>
+              <strong>{{ statusSummary.unusableDevices }}</strong>
+              <small>device &ge; {{ UNUSABLE_LIMIT }}% data tidak layak pakai &middot; rata-rata {{ statusSummary.avgUnusable }}%</small>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="status-toolbar">
+        <div class="segmented" role="group" aria-label="Filter status koneksi">
+          <button v-for="f in statusFilters" :key="f.key" type="button"
+            :class="{ active: statusFilter === f.key }" @click="statusFilter = f.key">{{ f.label }} <span class="count">{{ f.count }}</span></button>
+        </div>
+        <label class="check">
+          <input type="checkbox" v-model="problemOnly">
+          <span>Hanya yang bermasalah ({{ statusSummary.problemCount }})</span>
+        </label>
+      </div>
+
+      <div class="status-grid">
+        <article class="card status-card" :class="{ problem: row.problem }" v-for="row in filteredStatusRows" :key="row.device.device_id">
+          <div class="card-head">
+            <div>
+              <h3>{{ row.device.name }}</h3>
+              <p class="muted small">ID device: <code>{{ externalId(row.device) }}</code></p>
+            </div>
+            <span class="conn-badge" :class="row.status.cls"><i></i>{{ row.status.text }}</span>
+          </div>
+
+          <div class="health-score" :aria-label="'Skor kesehatan ' + row.scorePct + ' persen'">
+            <div class="health-bar"><i :style="{ width: row.scorePct + '%', background: row.scoreColor }"></i></div>
+            <b>{{ row.scorePct }}%</b>
+          </div>
+
+          <div class="dq-block">
+            <div class="dq-bar" role="img" :aria-label="'Valid ' + row.validPct + '%, suspect ' + row.suspectPct + '%, unusable ' + row.unusablePct + '%'">
+              <i class="seg ok" :style="{ width: row.validPct + '%' }"></i>
+              <i class="seg warn" :style="{ width: row.suspectPct + '%' }"></i>
+              <i class="seg bad" :style="{ width: row.unusablePct + '%' }"></i>
+            </div>
+            <div class="dq-pills">
+              <span class="tag ok">Valid {{ row.validPct }}%</span>
+              <span class="tag" :class="row.suspectPct >= SUSPECT_LIMIT ? 'warn' : 'none'">Suspect {{ row.suspectPct }}%</span>
+              <span class="tag" :class="row.unusablePct >= UNUSABLE_LIMIT ? 'bad' : 'none'">Unusable {{ row.unusablePct }}%</span>
+            </div>
+            <p class="dq-flag" :class="row.dq.cls"><span class="tag" :class="row.dq.cls">{{ row.dq.text }}</span></p>
+          </div>
+
+          <dl class="meta-list compact">
+            <div class="meta-row"><dt>Data terakhir</dt><dd>{{ row.health.last_seen ? formatDateTime(row.health.last_seen) : 'Belum ada data' }} <span v-if="row.health.last_seen" class="muted small">({{ timeAgo(row.health.last_seen) }})</span></dd></div>
+            <div class="meta-row"><dt>Jumlah sampel</dt><dd>{{ row.health.sample_count }} data / 24 jam</dd></div>
+            <div class="meta-row"><dt>Gap data</dt><dd>{{ row.health.gap_count }} gap</dd></div>
+            <div class="meta-row"><dt>Kualitas terbaru</dt><dd><span class="tag" :class="row.quality.cls">{{ row.quality.text }}</span></dd></div>
+          </dl>
+        </article>
+      </div>
+      <div class="state-card empty compact" v-if="!filteredStatusRows.length">
+        <span class="state-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        </span>
+        <h2>Tidak ada device pada filter ini</h2>
+        <p>Ubah filter status koneksi atau matikan &ldquo;Hanya yang bermasalah&rdquo;.</p>
+      </div>
+    </section>
+
+    <!-- TAB 6 (MODUL 2): KONTROL INTERVAL, TOKEN, PROVISIONING & OFFLINE BUFFER -->
+    <section v-if="authUser.role !== 'Viewer'" v-show="tab === 'perangkat_m2' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Kontrol &amp; Perangkat (Modul 2)</h1>
+          <p class="muted">Atur interval sampling (hemat baterai &amp; tolak HTTP 429), cek token perangkat, dan pantau antrean offline buffer.</p>
+        </div>
+        <span class="conn-badge" :class="m2State.network_online ? 'ok' : 'bad'">
+          <i></i>Gateway {{ m2State.network_online ? 'Online' : 'Offline' }}
+        </span>
+      </div>
+
+      <div v-if="m2Msg" class="banner" :class="m2MsgType" role="status" style="margin-bottom:14px;">
+        <span>{{ m2Msg }}</span>
+      </div>
+
+      <div class="m2-grid">
+        <article class="card" v-for="dev in m2State.devices" :key="dev.id">
+          <div class="card-head">
+            <div>
+              <h3>{{ dev.nama }}</h3>
+              <p class="muted small">ID: <code>{{ dev.id }}</code> &middot; Pemilik: <b>{{ dev.owner || '-' }}</b></p>
+            </div>
+            <span class="tag info">{{ dev.sampling_interval_sec }}s</span>
+          </div>
+
+          <dl class="meta-list compact" style="margin-bottom:12px;">
+            <div class="meta-row"><dt>Token Alat</dt><dd><code>{{ dev.device_token || '(disembunyikan)' }}</code></dd></div>
+            <div class="meta-row"><dt>Petak Lahan</dt><dd>{{ dev.plot ? dev.plot.name + ' (' + dev.plot.plant + ')' : '-' }}</dd></div>
+          </dl>
+
+          <div class="m2-inline-row" style="margin-bottom:10px;">
+            <input type="number" min="1" v-model.number="intervalDrafts[dev.id]" aria-label="Interval baru (detik)" style="width:110px;" />
+            <button type="button" class="m2-btn-secondary" :disabled="m2Busy" @click="saveInterval(dev)">Simpan Interval (s)</button>
+          </div>
+
+          <div v-if="authUser.role === 'Admin'" class="m2-inline-row">
+            <select v-model="ownerDrafts[dev.id]" aria-label="Pilih pemilik baru">
+              <option v-for="u in m2State.users" :key="u.username" :value="u.username">{{ u.username }} ({{ u.role }})</option>
+            </select>
+            <button type="button" class="m2-btn-secondary" :disabled="m2Busy" @click="changeOwner(dev)">Pindah Pemilik</button>
+            <button type="button" class="m2-btn-danger" :disabled="m2Busy" @click="removeDevice(dev)">Hapus</button>
+          </div>
+        </article>
+      </div>
+
+      <div v-if="authUser.role === 'Admin'" class="card" style="margin-top:16px;">
+        <h2>Provisioning &amp; Pendaftaran Perangkat Baru (Admin)</h2>
+        <p class="muted small" style="margin-bottom:12px;">Sistem otomatis membuatkan token otentikasi (<code>devtok-*</code>) dan memetakan pemilik serta plot lahan untuk Modul 3.</p>
+        <div class="m2-form-grid">
+          <div class="m2-field"><label>Device ID</label><input v-model="regForm.device_id" placeholder="ESP32-GAMBUT-03" /></div>
+          <div class="m2-field"><label>Nama Perangkat</label><input v-model="regForm.nama" placeholder="Node Gambut Blok C" /></div>
+          <div class="m2-field"><label>Tipe Hardware</label><input v-model="regForm.tipe" placeholder="ESP32 + SIM7000E" /></div>
+          <div class="m2-field"><label>Interval Awal (detik)</label><input type="number" min="1" v-model.number="regForm.initial_interval_sec" /></div>
+          <div class="m2-field">
+            <label>Pemilik Perangkat</label>
+            <select v-model="regForm.owner_username">
+              <option v-for="u in m2State.users" :key="u.username" :value="u.username">{{ u.username }} ({{ u.role }})</option>
+            </select>
+          </div>
+          <div class="m2-field"><label>Plot ID</label><input v-model="regForm.plot_id" placeholder="PLOT-KALTENG-03" /></div>
+          <div class="m2-field"><label>Nama Petak</label><input v-model="regForm.plot_name" placeholder="Petak Gambut Blok C" /></div>
+          <div class="m2-field"><label>Tanaman</label><input v-model="regForm.plant" placeholder="cabai" /></div>
+          <div class="m2-field"><label>Luas (Ha)</label><input type="number" step="0.1" v-model.number="regForm.area_ha" /></div>
+        </div>
+        <button type="button" class="m2-btn-primary" style="max-width:260px;" :disabled="m2Busy" @click="registerDevice">Daftarkan Perangkat Baru</button>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <div class="card-head">
+          <div>
+            <h2>Antrean Offline Buffer ({{ m2State.offline_buffer.length }})</h2>
+            <p class="muted small">Pembacaan yang gagal kirim saat sinyal putus diamankan di memori imutabel dan otomatis di-upload saat koneksi pulih.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Event ID</th><th>Device</th><th>Percobaan Gagal</th><th>Alasan</th></tr></thead>
+            <tbody>
+              <tr v-for="item in m2State.offline_buffer" :key="item.raw.event_id">
+                <td><code>{{ item.raw.event_id }}</code></td>
+                <td><b>{{ item.raw.device_id }}</b></td>
+                <td>{{ item.failed_attempts }}x</td>
+                <td>{{ item.reason }}</td>
+              </tr>
+              <tr v-if="!m2State.offline_buffer.length"><td colspan="4" class="empty-cell">Antrean offline buffer kosong (semua data terkirim ke Modul 3).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7 (MODUL 2): MANAJEMEN PENGGUNA & PERAN RBAC (KHUSUS ADMIN) -->
+    <section v-if="authUser.role === 'Admin'" v-show="tab === 'pengguna_m2' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Manajemen Pengguna &amp; Peran (RBAC)</h1>
+          <p class="muted">Kendali penuh akun oleh Admin: tambah pengguna, atur jabatan (Admin / Operator / Viewer), dan isolasi akses.</p>
+        </div>
+      </div>
+
+      <div v-if="m2Msg" class="banner" :class="m2MsgType" role="status" style="margin-bottom:14px;">
+        <span>{{ m2Msg }}</span>
+      </div>
+
+      <div class="m2-split">
+        <div class="card">
+          <h2>Daftar Pengguna</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Username</th><th>Peran</th><th>Perangkat Dimiliki</th><th>Aksi</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="u in m2State.users" :key="u.username">
+                  <td><b>{{ u.username }}</b></td>
+                  <td><span class="tag info">{{ u.role }}</span></td>
+                  <td>{{ (u.perangkat && u.perangkat.length) ? u.perangkat.join(', ') : '-' }}</td>
+                  <td>
+                    <div class="m2-inline-row">
+                      <select v-model="roleDrafts[u.username]" aria-label="Pilih peran baru">
+                        <option value="Admin">Admin</option>
+                        <option value="Operator">Operator</option>
+                        <option value="Viewer">Viewer</option>
+                      </select>
+                      <button type="button" class="m2-btn-secondary" :disabled="m2Busy" @click="changeUserRole(u)">Ubah Role</button>
+                      <button type="button" class="m2-btn-danger" :disabled="m2Busy" @click="removeUser(u)">Hapus</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Tambah Pengguna Baru</h2>
+          <form class="m2-form" @submit.prevent="addUser">
+            <div class="m2-field">
+              <label>Username</label>
+              <input v-model="newUserForm.username" placeholder="contoh: petani_andi" required />
+            </div>
+            <div class="m2-field">
+              <label>Password (min. 4 karakter)</label>
+              <input v-model="newUserForm.password" type="password" placeholder="minimal 4 karakter" required />
+            </div>
+            <div class="m2-field">
+              <label>Peran (Role)</label>
+              <select v-model="newUserForm.role">
+                <option value="Operator">Operator (Petani &mdash; Hanya Lahan Sendiri)</option>
+                <option value="Viewer">Viewer (Peneliti &mdash; Hanya Baca)</option>
+                <option value="Admin">Admin (Akses Penuh)</option>
+              </select>
+            </div>
+            <button type="submit" class="m2-btn-primary" :disabled="m2Busy">Tambah Pengguna</button>
+          </form>
+        </div>
+      </div>
+    </section>
+    </main>
+  </div>
+  </div>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vue/3.4.21/vue.global.prod.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="/script.js"></script>
 </body>
 </html>
