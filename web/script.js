@@ -32,7 +32,7 @@
     npk: {
       label: "NPK Tanah", short: "NPK", unit: "%", dec: 1,
       field: "npk_pct", color: "#0d9488",
-      lowWarn: 35, lowBad: null, highWarn: 75, highBad: null,
+      lowWarn: 33.3, lowBad: null, highWarn: 66.6, highBad: null,
     },
     ph: {
       label: "pH Tanah", short: "pH", unit: "", dec: 2,
@@ -81,6 +81,18 @@
       key: "status",
       label: "Status Device",
       icon: "M3 12h4l3-8 4 16 3-8h4",
+    },
+    {
+      key: "perangkat_m2",
+      label: "Kontrol & Perangkat",
+      roles: ["Admin", "Operator"],
+      icon: "M12 6V4m0 16v-2m8-6h2M2 12h2m13.66 5.66l1.41 1.41M4.93 4.93l1.41 1.41m11.32 0l1.41-1.41M4.93 19.07l1.41-1.41M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    },
+    {
+      key: "pengguna_m2",
+      label: "Pengguna & Peran",
+      roles: ["Admin"],
+      icon: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87",
     },
   ];
 
@@ -306,20 +318,70 @@
     if (pct < 70) return "#d97706";
     return "#16a34a";
   }
-  async function fetchJson(url, allow404) {
-    const response = await fetch(url, { headers: { Accept: "application/json" } });
+  const SESSION_TOKEN_KEY = "m2_token";
+  const SESSION_USER_KEY = "m2_user";
+
+  function readStoredSession() {
+    try {
+      const token = window.sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
+      const rawUser = window.sessionStorage.getItem(SESSION_USER_KEY);
+      const user = rawUser ? JSON.parse(rawUser) : null;
+      if (token && user && user.username && user.role) return { token, user };
+    } catch (_) {
+      /* abaikan jika sessionStorage diblokir */
+    }
+    return { token: "", user: null };
+  }
+
+  function saveStoredSession(token, user) {
+    try {
+      if (token && user) {
+        window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+        window.sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
+      } else {
+        window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        window.sessionStorage.removeItem(SESSION_USER_KEY);
+      }
+    } catch (_) {
+      /* abaikan jika sessionStorage diblokir */
+    }
+  }
+
+  async function fetchJson(url, allow404, authToken) {
+    const headers = { Accept: "application/json" };
+    if (authToken) headers.Authorization = "Bearer " + authToken;
+    const response = await fetch(url, { headers: headers });
     if (allow404 && response.status === 404) return null;
     if (!response.ok) {
       let detail = "";
       try {
         const body = await response.json();
-        if (body && body.error) detail = String(body.error);
+        if (body && (body.error || body.message)) detail = String(body.error || body.message);
       } catch (_) {
         /* balasan bukan JSON */
       }
-      throw new Error((detail || "Permintaan gagal") + " \u2014 " + url + " (HTTP " + response.status + ")");
+      const err = new Error((detail || "Permintaan gagal") + " \u2014 " + url + " (HTTP " + response.status + ")");
+      err.status = response.status;
+      throw err;
     }
     return response.json();
+  }
+
+  async function postJson(url, payload, authToken) {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    if (authToken) headers.Authorization = "Bearer " + authToken;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify(payload),
+    });
+    let body = {};
+    try {
+      body = await response.json();
+    } catch (_) {
+      /* balasan bukan JSON */
+    }
+    return { ok: response.ok, status: response.status, body: body };
   }
 
   if (!window.Vue) {
@@ -334,8 +396,34 @@
     data: function () {
       const now = new Date();
       const rangeStart = new Date(now.getTime() - DEFAULT_RANGE_HOURS * 3600000);
-      const alertStart = new Date(now.getTime() - ALERT_RANGE_DAYS * 24 * 3600000);
+      const alertStart = new Date(now.getTime() - ALERT_RANGE_DAYS * 24 * 3600 * 1000);
+      const saved = readStoredSession();
       return {
+        authToken: saved.token,
+        authUser: saved.user,
+        loginUsername: "",
+        loginPassword: "",
+        loginBusy: false,
+        loginError: "",
+        m2State: { network_online: true, devices: [], offline_buffer: [], users: [] },
+        m2Busy: false,
+        m2Msg: "",
+        m2MsgType: "ok",
+        intervalDrafts: {},
+        ownerDrafts: {},
+        roleDrafts: {},
+        regForm: {
+          device_id: "ESP32-GAMBUT-03",
+          nama: "Node Gambut Blok C",
+          tipe: "ESP32 + SIM7000E",
+          initial_interval_sec: 20,
+          owner_username: "petani_budi",
+          plot_id: "PLOT-KALTENG-03",
+          plot_name: "Petak Gambut Blok C",
+          plant: "cabai",
+          area_ha: 1.4,
+        },
+        newUserForm: { username: "", password: "", role: "Operator" },
         devices: [],
         overview: null,
         alerts: [],
@@ -426,9 +514,15 @@
         if (this.error) return "error";
         return "empty";
       },
+      visibleTabs: function () {
+        const role = this.authUser ? this.authUser.role : "";
+        return this.tabs.filter(function (t) {
+          return !t.roles || t.roles.indexOf(role) !== -1;
+        });
+      },
       activeTabLabel: function () {
         const key = this.tab;
-        const found = this.tabs.find(function (item) { return item.key === key; });
+        const found = this.visibleTabs.find(function (item) { return item.key === key; });
         return found ? found.label : "Ringkasan";
       },
       isDark: function () {
@@ -655,7 +749,9 @@
         if (event.key === "Escape" && this.sidebarOpen) this.sidebarOpen = false;
       };
       document.addEventListener("keydown", this._onKeydown);
-      this.loadAll();
+      if (this.authToken && this.authUser) {
+        this.loadAll();
+      }
     },
 
     beforeUnmount: function () {
@@ -673,6 +769,143 @@
       },
       refresh: function () {
         this.loadAll();
+      },
+      login: async function () {
+        if (this.loginBusy) return;
+        this.loginBusy = true;
+        this.loginError = "";
+        try {
+          const res = await postJson("/api/auth/login", {
+            username: this.loginUsername,
+            password: this.loginPassword,
+          });
+          if (!res.ok || !res.body || !res.body.success || !res.body.token || !res.body.user) {
+            this.loginError = (res.body && res.body.message) || "Username atau password salah.";
+            return;
+          }
+          this.authToken = res.body.token;
+          this.authUser = res.body.user;
+          saveStoredSession(this.authToken, this.authUser);
+          this.loginPassword = "";
+          this.tab = "ringkasan";
+          this.m2Msg = "";
+          await this.loadAll();
+        } catch (err) {
+          this.loginError = (err && err.message) || "Gagal terhubung ke server autentikasi.";
+        } finally {
+          this.loginBusy = false;
+        }
+      },
+      logout: async function (silent) {
+        const tok = this.authToken;
+        if (tok && !silent) {
+          try {
+            await postJson("/api/auth/logout", {}, tok);
+          } catch (_) {
+            /* abaikan error jaringan saat logout */
+          }
+        }
+        this.authToken = "";
+        this.authUser = null;
+        this.devices = [];
+        this.overview = null;
+        this.alerts = [];
+        this.latestByDevice = {};
+        this.healthByDevice = {};
+        this.m2State = { network_online: true, devices: [], offline_buffer: [], users: [] };
+        this.loaded = false;
+        this.error = "";
+        this.m2Msg = "";
+        saveStoredSession("", null);
+      },
+      syncM2Drafts: function (st) {
+        const iDrafts = {};
+        const oDrafts = {};
+        (st.devices || []).forEach((d) => {
+          iDrafts[d.id] = d.sampling_interval_sec;
+          oDrafts[d.id] = d.owner || "";
+        });
+        const rDrafts = {};
+        (st.users || []).forEach((u) => {
+          rDrafts[u.username] = u.role;
+        });
+        this.intervalDrafts = iDrafts;
+        this.ownerDrafts = oDrafts;
+        this.roleDrafts = rDrafts;
+      },
+      runM2Action: async function (url, payload) {
+        this.m2Busy = true;
+        this.m2Msg = "";
+        try {
+          const res = await postJson(url, payload, this.authToken);
+          if (res.status === 401) {
+            await this.logout(true);
+            return false;
+          }
+          const msg = (res.body && res.body.message) || (res.ok ? "Berhasil" : "Gagal");
+          this.m2Msg = msg;
+          this.m2MsgType = res.ok ? "ok" : "error";
+          if (res.ok) await this.loadAll();
+          return res.ok;
+        } catch (err) {
+          this.m2Msg = (err && err.message) || "Terjadi kesalahan saat mengirim permintaan.";
+          this.m2MsgType = "error";
+          return false;
+        } finally {
+          this.m2Busy = false;
+        }
+      },
+      saveInterval: function (dev) {
+        const sec = Number(this.intervalDrafts[dev.id]);
+        this.runM2Action("/api/devices/interval", { device_id: dev.id, interval_sec: sec });
+      },
+      changeOwner: function (dev) {
+        const nextOwner = this.ownerDrafts[dev.id] || "";
+        this.runM2Action("/api/devices/owner", {
+          device_id: dev.id,
+          new_owner_username: nextOwner,
+        });
+      },
+      removeDevice: function (dev) {
+        this.runM2Action("/api/devices/delete", { device_id: dev.id });
+      },
+      registerDevice: function () {
+        const f = this.regForm;
+        this.runM2Action("/api/devices/register", {
+          device_id: f.device_id,
+          nama: f.nama,
+          tipe: f.tipe,
+          initial_interval_sec: Number(f.initial_interval_sec) || 20,
+          owner_username: f.owner_username,
+          plot_meta: {
+            plot_id: f.plot_id,
+            name: f.plot_name,
+            latitude: -2.21,
+            longitude: 113.92,
+            area_ha: Number(f.area_ha) || 1.0,
+            plant: f.plant,
+          },
+        });
+      },
+      addUser: async function () {
+        const ok = await this.runM2Action("/api/users/add", {
+          username: this.newUserForm.username,
+          password: this.newUserForm.password,
+          role: this.newUserForm.role,
+        });
+        if (ok) {
+          this.newUserForm.username = "";
+          this.newUserForm.password = "";
+        }
+      },
+      changeUserRole: function (u) {
+        this.runM2Action("/api/users/role", {
+          username: u.username,
+          new_role: this.roleDrafts[u.username] || u.role,
+        });
+      },
+      removeUser: function (u) {
+        this.runM2Action("/api/users/delete", { username: u.username });
       },
       applyRange: function () {
         if (this.rangeError) return;
@@ -712,6 +945,7 @@
       },
 
       loadAll: async function () {
+        if (!this.authToken || !this.authUser) return;
         const token = ++this._loadToken;
         this.maxDateTime = toInputValue(new Date());
         this.error = "";
@@ -719,10 +953,12 @@
         this.startBusy();
         try {
           const alertsFrom = new Date(Date.now() - MAX_RANGE_DAYS * 24 * 3600 * 1000).toISOString();
+          const tok = this.authToken;
           const results = await Promise.all([
-            fetchJson("/api/v1/devices"),
-            fetchJson("/api/v1/overview?hours=24"),
-            fetchJson("/api/v1/alerts?from=" + encodeURIComponent(alertsFrom) + "&dedupe_secs=1800"),
+            fetchJson("/api/v1/devices", false, tok),
+            fetchJson("/api/v1/overview?hours=24", false, tok),
+            fetchJson("/api/v1/alerts?from=" + encodeURIComponent(alertsFrom) + "&dedupe_secs=1800", false, tok),
+            fetchJson("/api/state", false, tok),
           ]);
           if (token !== this._loadToken) return;
 
@@ -730,6 +966,14 @@
           this.devices = devices;
           this.overview = results[1] || null;
           this.alerts = Array.isArray(results[2]) ? results[2] : [];
+          if (results[3]) {
+            this.m2State = results[3];
+            if (results[3].current_user) {
+              this.authUser = results[3].current_user;
+              saveStoredSession(this.authToken, this.authUser);
+            }
+            this.syncM2Drafts(results[3]);
+          }
 
           const stillThere = devices.some((d) => d.device_id === this.selectedDeviceId);
           if (!stillThere) this.selectedDeviceId = devices.length ? devices[0].device_id : "";
@@ -740,6 +984,10 @@
           if (this.tab === "detail" && devices.length) await this.loadDetail();
           if (this.tab === "banding" && devices.length) await this.loadCompare();
         } catch (error) {
+          if (error && error.status === 401) {
+            await this.logout(true);
+            return;
+          }
           if (token === this._loadToken) this.error = error.message || "Terjadi kesalahan saat memuat data.";
         } finally {
           this.allPending = Math.max(0, this.allPending - 1);
@@ -750,9 +998,10 @@
 
       loadDeviceStats: async function (token) {
         const devices = this.devices.slice();
+        const tok = this.authToken;
         const latestEntries = await Promise.all(devices.map(async (device) => {
           try {
-            const latest = await fetchJson("/api/v1/devices/" + encodeURIComponent(device.device_id) + "/latest", true);
+            const latest = await fetchJson("/api/v1/devices/" + encodeURIComponent(device.device_id) + "/latest", true, tok);
             return [device.device_id, latest];
           } catch (_) {
             return [device.device_id, null];
@@ -760,7 +1009,7 @@
         }));
         const healthEntries = await Promise.all(devices.map(async (device) => {
           try {
-            const health = await fetchJson("/api/v1/devices/" + encodeURIComponent(device.device_id) + "/health", true);
+            const health = await fetchJson("/api/v1/devices/" + encodeURIComponent(device.device_id) + "/health", true, tok);
             return [device.device_id, health];
           } catch (_) {
             return [device.device_id, null];
@@ -772,7 +1021,7 @@
       },
 
       loadDetail: async function () {
-        if (!this.selectedDeviceId) {
+        if (!this.selectedDeviceId || !this.authToken) {
           this.detailSeries = null;
           this.scheduleRender();
           return;
@@ -790,7 +1039,8 @@
           const series = await fetchJson(
             "/api/v1/devices/" + encodeURIComponent(deviceId) + "/series?param=" + param +
             "&from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to),
-            true
+            true,
+            this.authToken
           );
           if (token !== this._detailToken) return;
           this.detailSeries = series;
@@ -806,7 +1056,7 @@
       },
 
       loadCompare: async function () {
-        if (!this.devices.length) {
+        if (!this.devices.length || !this.authToken) {
           this.compareSeries = {};
           return;
         }
@@ -821,11 +1071,13 @@
         this.error = "";
         this.startBusy();
         try {
+          const tok = this.authToken;
           const results = await Promise.all(this.devices.map(async (device) => {
             try {
               const series = await fetchJson(
                 "/api/v1/devices/" + encodeURIComponent(device.device_id) + "/series?" + seriesQuery,
-                true
+                true,
+                tok
               );
               return [device.device_id, series];
             } catch (_) {
