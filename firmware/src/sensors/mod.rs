@@ -1,8 +1,8 @@
-pub mod temperature;
 pub mod moisture;
 pub mod npk;
 pub mod ph_dms;
 pub mod tds_ec;
+pub mod temperature;
 
 use esp_hal::time::{Duration, Instant};
 

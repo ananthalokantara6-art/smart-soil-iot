@@ -1,17 +1,26 @@
 //! M5 - Plant-Specific Expert System.
 //!
-//! Implementasi awal: aturan tetap yang menerjemahkan skor risiko menjadi tindakan,
-//! dengan penjelasan dan daftar aturan yang menyala.
-//! TODO kelompok 5: definisi ambang per tanaman dan fase tumbuh, antarmuka penulisan/validasi
-//! aturan oleh pakar, mesin inferensi, versi aturan.
+//! - `BasicRuleEvaluator` (modul ini): aturan tetap generik, dipakai sebagai fallback.
+//! - [`catalog`]: katalog tanaman untuk dashboard pakar (tambah tanaman, filter petak
+//!   berdasarkan tanaman yang ditanam).
+//! - [`knowledge_base`]: basis aturan perlakuan per tanaman yang bisa ditulis pakar
+//!   lewat dashboard, dengan versi otomatis dan mesin evaluasi yang membaca aturan
+//!   tersebut (`KnowledgeBaseRuleEvaluator`).
+//! - [`api`]: dashboard pakar lewat HTTP (tambah tanaman, tambah aturan, filter petak
+//!   berdasarkan tanaman yang ditanam). Jalankan `cargo run -p m5_expert --example expert_dashboard`.
+
+pub mod api;
+pub mod catalog;
+pub mod knowledge_base;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use soil_contracts::{
-    AnalysisResult, Confidence, GrowthStage, PlantId, Plugin, PluginHost, PluginKind, PluginMeta,
-    Priority, Provenance, Recommendation, Result, RiskKind, RiskLevel, RuleEvaluator, RuleRef,
+    AnalysisResult, Confidence, GrowthStage, Parameter, PlantId, Plugin, PluginHost, PluginKind,
+    PluginMeta, Priority, Provenance, Recommendation, Result, RiskKind, RiskLevel, RuleEvaluator,
+    RuleRef,
 };
 
 pub const ID: &str = "m5.basic_rules";
@@ -20,16 +29,47 @@ pub const VERSION: &str = "0.1.0";
 #[derive(Debug, Clone, Default)]
 pub struct BasicRuleEvaluator;
 
-fn level_of(analysis: &AnalysisResult, kind: RiskKind) -> RiskLevel {
-    analysis
+/// Parameter mentah M4 yang sesuai satu `RiskKind`, untuk dibaca dari
+/// `AnalysisResult::anomalies` ketika M4 belum (atau tidak perlu) mengisi
+/// `RiskScore` untuk kind tersebut di `AnalysisResult::risks`.
+fn anomaly_parameter_of(kind: RiskKind) -> Option<Parameter> {
+    match kind {
+        RiskKind::PhShift => Some(Parameter::Ph),
+        RiskKind::EcAnomaly => Some(Parameter::Ec),
+        RiskKind::Waterlogging | RiskKind::Dryness => None,
+    }
+}
+
+/// Tingkat risiko untuk satu `RiskKind`, digabung dari dua sumber keluaran M4:
+/// `risks` (skor terhitung, dipakai M4 untuk Waterlogging/Dryness) dan
+/// `anomalies` (kejadian mentah per `Parameter`, satu-satunya tempat M4
+/// melaporkan lonjakan pH/EC saat ini). Diambil yang paling tinggi dari
+/// keduanya; M5 tetap yang menentukan tanaman/fase mana yang peduli pada
+/// kind risiko ini (lihat [`knowledge_base`]).
+pub(crate) fn level_of(analysis: &AnalysisResult, kind: RiskKind) -> RiskLevel {
+    let from_risks = analysis
         .risks
         .iter()
         .find(|r| r.kind == kind)
         .map(|r| r.level)
-        .unwrap_or(RiskLevel::Low)
+        .unwrap_or(RiskLevel::Low);
+
+    let from_anomalies = anomaly_parameter_of(kind)
+        .map(|param| {
+            analysis
+                .anomalies
+                .iter()
+                .filter(|a| a.parameter == param)
+                .map(|a| a.severity)
+                .max()
+                .unwrap_or(RiskLevel::Low)
+        })
+        .unwrap_or(RiskLevel::Low);
+
+    from_risks.max(from_anomalies)
 }
 
-fn min_confidence(analysis: &AnalysisResult) -> Confidence {
+pub(crate) fn min_confidence(analysis: &AnalysisResult) -> Confidence {
     let min = analysis
         .risks
         .iter()
@@ -199,5 +239,37 @@ mod tests {
         assert!(!rec.explanation.is_empty());
         assert_eq!(rec.provenance.source, ID);
         assert!((rec.confidence.value() - 0.8).abs() < 1e-6);
+    }
+
+    /// M4 belum pernah mengisi `RiskScore` untuk `PhShift`/`EcAnomaly` di
+    /// `AnalysisResult::risks` (lihat `m4_analytics::analytics::anomaly::evaluate_risks`),
+    /// tapi dia sudah mendeteksi lonjakan pH/EC lewat `detect_acid_shock`/
+    /// `detect_salinity_stress` yang masuk ke `AnalysisResult::anomalies`.
+    /// `level_of` harus tetap menangkap itu agar aturan pakar berbasis pH/EC bisa menyala.
+    #[test]
+    fn level_of_reads_ph_and_ec_from_anomalies_not_just_risks() {
+        use soil_contracts::{Anomaly, Parameter};
+
+        let mut a = analysis(RiskLevel::Low, RiskLevel::Low);
+        let now = a.window_to;
+        a.anomalies = vec![
+            Anomaly {
+                ts: now,
+                parameter: Parameter::Ph,
+                description: "acid shock".into(),
+                severity: RiskLevel::Critical,
+            },
+            Anomaly {
+                ts: now,
+                parameter: Parameter::Ec,
+                description: "stres salinitas".into(),
+                severity: RiskLevel::High,
+            },
+        ];
+
+        assert_eq!(level_of(&a, RiskKind::PhShift), RiskLevel::Critical);
+        assert_eq!(level_of(&a, RiskKind::EcAnomaly), RiskLevel::High);
+        // Waterlogging/Dryness tetap murni dari `risks`, tidak terpengaruh anomalies pH/EC.
+        assert_eq!(level_of(&a, RiskKind::Waterlogging), RiskLevel::Low);
     }
 }

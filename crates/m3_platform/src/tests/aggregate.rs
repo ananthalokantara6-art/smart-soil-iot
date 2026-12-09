@@ -1,5 +1,6 @@
 use super::*;
 use chrono::Duration;
+use soil_contracts::reading::NutrientCategory;
 use soil_contracts::DeviceId;
 
 fn t0() -> DateTime<Utc> {
@@ -17,6 +18,8 @@ fn reading(ts: DateTime<Utc>, quality: QualityFlag) -> SoilReading {
         ts,
         moisture_pct: 60.0,
         temperature_c: 27.0,
+        npk_pct: 50.0,
+        npk_category: NutrientCategory::Ideal,
         ph: 4.0,
         ec_ms_cm: 0.5,
         quality,
@@ -214,4 +217,27 @@ fn validate_integrity_rejects_nan_and_future_timestamps() {
     let mut nan = ok;
     nan.ec_ms_cm = f32::NAN;
     assert!(validate_integrity(&nan, t0()).is_err());
+}
+
+#[test]
+fn validate_and_summarize_handle_npk() {
+    let mut bad_npk = reading(t0(), QualityFlag::Good);
+    bad_npk.npk_pct = 101.0;
+    assert!(validate_reading(&bad_npk).is_err());
+
+    let plot = PlotId::new();
+    let mut a = reading(t0(), QualityFlag::Good);
+    a.npk_pct = 40.0;
+    a.npk_category = NutrientCategory::Ideal;
+
+    let mut b = reading(t0(), QualityFlag::Suspect);
+    b.npk_pct = 60.0;
+    b.npk_category = NutrientCategory::TooMuch;
+
+    let mut cal = reading(t0(), QualityFlag::Calibrating);
+    cal.npk_pct = 99.0;
+
+    let s = summarize(plot, &[a, b, cal], Parameter::Npk).unwrap();
+    assert_eq!(s.count, 2);
+    assert!(close(s.mean, 50.0));
 }

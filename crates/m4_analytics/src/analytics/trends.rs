@@ -1,19 +1,14 @@
-//! Regresi tren deret waktu untuk analitik tanah.
+//! Regresi tren deret waktu multi-parameter untuk analitik tanah.
 
 use chrono::{DateTime, Utc};
-use soil_contracts::{Confidence, Parameter, Trend, TrendDirection};
+use soil_contracts::{Confidence, Parameter, ReadingWindow, Trend, TrendDirection};
 
-/// Menghitung kemiringan regresi linear kelembapan terhadap waktu.
-///
-/// Hasil dinyatakan dalam persentase kelembapan per jam (`%/jam`). Nilai
-/// negatif menunjukkan pengeringan, sedangkan nilai positif menunjukkan
-/// peningkatan kelembapan. Titik harus diberikan dalam urutan waktu dan tidak
-/// diurutkan atau dimutasi oleh fungsi.
+/// Menghitung kemiringan regresi linear sederhana (satuan per jam) pada deret `(waktu, nilai)`.
 ///
 /// Mengembalikan `None` jika jumlah titik kurang dari dua, semua timestamp
-/// identik, atau ada nilai waktu/kelembapan non-finite.
-pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
-    if points.len() < 2 || points.iter().any(|(_, moisture)| !moisture.is_finite()) {
+/// identik, atau ada nilai non-finite. Input tidak diubah atau diurutkan.
+fn linear_regression_slope(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
+    if points.len() < 2 || points.iter().any(|(_, value)| !value.is_finite()) {
         return None;
     }
 
@@ -25,12 +20,11 @@ pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
         })
         .collect();
     let n = points.len() as f64;
-    let mean_x = elapsed_hours.iter().sum::<f64>() / n;
-    let mean_y = points.iter().map(|(_, moisture)| *moisture).sum::<f64>() / n;
+    let mean_x = elapsed_hours.iter().fold(0.0, |acc, x| acc + x) / n;
+    let mean_y = points.iter().fold(0.0, |acc, (_, value)| acc + value) / n;
     let sum_squared_x = elapsed_hours
         .iter()
-        .map(|x| (x - mean_x).powi(2))
-        .sum::<f64>();
+        .fold(0.0, |acc, x| acc + (x - mean_x).powi(2));
 
     if sum_squared_x == 0.0 || !sum_squared_x.is_finite() {
         return None;
@@ -39,47 +33,65 @@ pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
     let covariance = elapsed_hours
         .iter()
         .zip(points.iter())
-        .map(|(x, (_, moisture))| (x - mean_x) * (moisture - mean_y))
-        .sum::<f64>();
+        .fold(0.0, |acc, (x, (_, value))| {
+            acc + (x - mean_x) * (value - mean_y)
+        });
 
-    Some(covariance / sum_squared_x)
+    let slope = covariance / sum_squared_x;
+    slope.is_finite().then_some(slope)
 }
 
-/// Hitung kemiringan regresi linear sederhana (satuan per jam).
+/// Menghitung kemiringan regresi linear kelembapan terhadap waktu.
+///
+/// Hasil dinyatakan dalam persentase kelembapan per jam (`%/jam`). Nilai
+/// negatif menunjukkan pengeringan, sedangkan nilai positif menunjukkan
+/// peningkatan kelembapan. Titik harus diberikan dalam urutan waktu dan tidak
+/// diurutkan atau dimutasi oleh fungsi.
+///
+/// Mengembalikan `None` jika jumlah titik kurang dari dua, semua timestamp
+/// identik, atau ada nilai waktu/kelembapan non-finite.
+pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
+    linear_regression_slope(points)
+}
+
+/// Menghitung kemiringan regresi linear sederhana (satuan per jam) untuk data `f32`.
+///
+/// Mengembalikan `None` jika jumlah titik kurang dari dua, seluruh timestamp
+/// identik, atau terdapat nilai non-finite.
 pub fn slope_per_hour(points: &[(DateTime<Utc>, f32)]) -> Option<f32> {
-    if points.len() < 2 {
+    if points.len() < 2 || points.iter().any(|(_, y)| !y.is_finite()) {
         return None;
     }
-    let t0 = points[0].0;
-    let xs: Vec<f32> = points
-        .iter()
-        .map(|(t, _)| (*t - t0).num_seconds() as f32 / 3600.0)
-        .collect();
-    let n = points.len() as f32;
-    let mean_x = xs.iter().sum::<f32>() / n;
-    let mean_y = points.iter().map(|(_, y)| *y).sum::<f32>() / n;
-    let sxx: f32 = xs.iter().map(|x| (x - mean_x).powi(2)).sum();
-    if sxx == 0.0 {
-        return None;
-    }
-    let sxy: f32 = xs
-        .iter()
-        .zip(points)
-        .map(|(x, (_, y))| (x - mean_x) * (y - mean_y))
-        .sum();
-    Some(sxy / sxx)
+    let points_f64: Vec<(DateTime<Utc>, f64)> =
+        points.iter().map(|&(ts, y)| (ts, f64::from(y))).collect();
+    let slope = linear_regression_slope(&points_f64)? as f32;
+    slope.is_finite().then_some(slope)
 }
 
-/// Evaluasi tren parameter tertentu.
+/// Ambang sensitivitas perubahan per jam untuk mengklasifikasikan arah tren
+/// pada masing-masing parameter tanah.
+pub fn trend_threshold(param: Parameter) -> f32 {
+    match param {
+        Parameter::Moisture | Parameter::Temperature | Parameter::Npk => 0.5,
+        Parameter::Ph | Parameter::Ec => 0.05,
+    }
+}
+
+/// Evaluasi tren per jam untuk parameter tertentu (kelembapan, pH, EC, atau suhu).
+///
+/// Menghitung kemiringan regresi linear per jam dan mengklasifikasikan arahnya
+/// menjadi `Rising`, `Falling`, atau `Stable` berdasarkan ambang sensitivitas
+/// parameter yang bersangkutan.
 pub fn evaluate_trend(
     param: Parameter,
     points: &[(DateTime<Utc>, f32)],
     confidence: Confidence,
 ) -> Option<Trend> {
     let slope = slope_per_hour(points)?;
-    let direction = if slope > 0.5 {
+    let threshold = trend_threshold(param);
+    let direction = if slope > threshold {
         TrendDirection::Rising
-    } else if slope < -0.5 {
+    } else if slope < -threshold {
         TrendDirection::Falling
     } else {
         TrendDirection::Stable
@@ -92,3 +104,24 @@ pub fn evaluate_trend(
         confidence,
     })
 }
+
+/// Mengevaluasi tren per jam untuk beberapa parameter sekaligus dari satu `ReadingWindow`.
+///
+/// Parameter dengan data tidak cukup atau tidak valid dilewati tanpa menyebabkan panic.
+pub fn evaluate_multi_parameter_trends(
+    window: &ReadingWindow,
+    parameters: &[Parameter],
+    confidence: Confidence,
+) -> Vec<Trend> {
+    parameters
+        .iter()
+        .filter_map(|&param| {
+            let series = window.series(param);
+            evaluate_trend(param, &series, confidence)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "trends_tests.rs"]
+mod tests;

@@ -1,5 +1,6 @@
-//! Kalkulasi statistik, tren, dan anomali tanah.
+//! Kalkulasi statistik, SQI, tren, dan anomali tanah.
 
 pub mod anomaly;
+pub mod sqi;
 pub mod statistics;
 pub mod trends;
