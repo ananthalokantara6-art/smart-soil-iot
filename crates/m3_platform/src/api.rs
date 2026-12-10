@@ -363,20 +363,35 @@ async fn health_device(
 #[derive(Deserialize)]
 struct AnalysisQuery {
     hours: Option<i64>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+}
+
+fn parse_analysis_range(q: &AnalysisQuery) -> Result<(DateTime<Utc>, DateTime<Utc>), ApiError> {
+    let to = q.to.unwrap_or_else(Utc::now);
+    let from = q
+        .from
+        .unwrap_or_else(|| to - Duration::hours(clamp_hours(q.hours)));
+    if from >= to {
+        return Err(bad_request("'from' harus lebih awal dari 'to'"));
+    }
+    if to - from > Duration::hours(MAX_RANGE_HOURS) {
+        return Err(bad_request("rentang waktu maksimal 366 hari"));
+    }
+    Ok((from, to))
 }
 
 async fn run_analysis(
     state: &AppState,
     plot_id: PlotId,
-    hours: Option<i64>,
+    q: &AnalysisQuery,
 ) -> ApiResult<AnalysisResult> {
     let analyzer = state
         .analyzer
         .as_ref()
         .ok_or_else(|| ContractError::Plugin("analyzer M4 belum terpasang".into()))?;
-    let now = Utc::now();
-    let from = now - Duration::hours(clamp_hours(hours));
-    let window = state.platform.window(&plot_id, from, now).await?;
+    let (from, to) = parse_analysis_range(q)?;
+    let window = state.platform.window(&plot_id, from, to).await?;
     let result = analyzer.analyze(&window).await?;
     Ok(Json(result))
 }
@@ -386,7 +401,7 @@ async fn analysis_plot(
     Path(id): Path<PlotId>,
     Query(q): Query<AnalysisQuery>,
 ) -> ApiResult<AnalysisResult> {
-    run_analysis(&s, id, q.hours).await
+    run_analysis(&s, id, &q).await
 }
 
 async fn analysis_device(
@@ -402,7 +417,7 @@ async fn analysis_device(
     let plot_id = device.plot_id.ok_or_else(|| {
         ContractError::NotFound(format!("perangkat {id} belum terhubung ke petak"))
     })?;
-    run_analysis(&s, plot_id, q.hours).await
+    run_analysis(&s, plot_id, &q).await
 }
 
 async fn alerts(State(s): State<AppState>, Query(f): Query<AlertFilter>) -> ApiResult<Vec<Alert>> {

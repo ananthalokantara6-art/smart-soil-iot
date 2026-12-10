@@ -4,6 +4,7 @@ use chrono::{Duration, Utc};
 use m3_platform::devices::DeviceMeta;
 use m3_platform::plots::{NewPlot, PlotMeta};
 use m3_platform::{api, OrmPlatform};
+use m4_analytics::ThresholdAnalyzer;
 use soil_contracts::mock::FakeSensorGenerator;
 use soil_contracts::{Alert, AlertLevel, AlertSink, DeviceId, PlotId, Provenance, QualityFlag};
 use std::sync::Arc;
@@ -79,7 +80,7 @@ async fn main() {
     let device_a = DeviceId::new();
     let device_b = DeviceId::new();
 
-    for (meta, device, seed_no, shift, silent, name, ext_id) in [
+    for (meta, default_device, seed_no, shift, silent, name, ext_id) in [
         (
             &a,
             device_a,
@@ -99,8 +100,23 @@ async fn main() {
             "ESP32-GAMBUT-02",
         ),
     ] {
+        let existing = platform
+            .device_by_external(ext_id)
+            .await
+            .expect("cek perangkat");
+        let (device, plot_meta) = match existing {
+            Some(found) => {
+                let mut m = meta.clone();
+                if let Some(pid) = found.plot_id {
+                    m.plot_id = pid;
+                }
+                (found.device_id, m)
+            }
+            None => (default_device, meta.clone()),
+        };
+
         platform
-            .register_plot(meta.clone())
+            .register_plot(plot_meta.clone())
             .await
             .expect("simpan petak");
 
@@ -110,13 +126,13 @@ async fn main() {
                 external_id: Some(ext_id.into()),
                 name: name.into(),
                 region: Some("Kalimantan".into()),
-                plot_id: Some(meta.plot_id),
-                plant: meta.plant.clone(),
+                plot_id: Some(plot_meta.plot_id),
+                plant: plot_meta.plant.clone(),
             })
             .await
             .expect("simpan perangkat");
 
-        seed(&platform, device, meta.plot_id, seed_no, shift, silent).await;
+        seed(&platform, device, plot_meta.plot_id, seed_no, shift, silent).await;
     }
     for al in [
         alert(
@@ -140,7 +156,6 @@ async fn main() {
         .await
         .expect("port 3000 dipakai program lain?");
     println!("Dashboard demo: http://127.0.0.1:3000");
-    axum::serve(listener, api::router(platform))
-        .await
-        .expect("server berhenti");
+    let app = api::router_with_analyzer(platform, None, Some(Arc::new(ThresholdAnalyzer)));
+    axum::serve(listener, app).await.expect("server berhenti");
 }

@@ -16,4 +16,5 @@ sea-orm = { version = "1.1", features = ["sqlx-postgres", "sqlx-sqlite", "runtim
 
 [dev-dependencies]
 soil_contracts = { workspace = true, features = ["mock"] }
+m4_analytics = { workspace = true }
 tokio = { workspace = true }

@@ -538,6 +538,189 @@
       </div>
     </section>
 
+    <!-- TAB ANALISIS & ANOMALI (MODUL 4) -->
+    <section v-show="tab === 'analisis' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Analisis &amp; Anomali</h1>
+          <p class="muted">Evaluasi risiko lahan gambut, arah tren parameter, dan deteksi anomali sensor dari Modul 4.</p>
+          <p class="muted small m4-context" v-if="analysisData">
+            Petak lahan: <b>{{ plotNameFor(analysisData.plot_id) }}</b>
+            (<code>{{ shortId(analysisData.plot_id) }}</code>)
+            &middot; Rentang dianalisis: {{ formatDateTime(analysisData.window_from) }} &mdash; {{ formatDateTime(analysisData.window_to) }}
+          </p>
+        </div>
+        <div class="detail-actions">
+          <label class="field detail-device-field">
+            <span>Device</span>
+            <select v-model="selectedDeviceId" aria-label="Pilih device untuk analisis M4">
+              <option v-for="d in devices" :key="d.device_id" :value="d.device_id">{{ d.name }} ({{ externalId(d) }})</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div v-if="analysisError" class="banner error" role="alert">
+        <span><strong>Analisis Modul 4 tidak tersedia.</strong> {{ analysisError }}</span>
+        <button type="button" class="btn-retry sm" @click="loadAnalysis">Coba lagi</button>
+      </div>
+
+      <template v-else-if="analysisData">
+        <div class="m4-top-grid">
+          <article class="card health-card">
+            <h2>Risiko tertinggi</h2>
+            <div class="health-hero">
+              <div class="health-ring" :style="{ '--p': analysisSummary.peakPct, '--c': analysisSummary.peakMeta.color }">
+                <b>{{ analysisSummary.peakPct }}%</b>
+              </div>
+              <div class="health-hero-text">
+                <span class="tag" :class="analysisSummary.peakMeta.cls">{{ analysisSummary.peakMeta.text }}</span>
+                <p class="muted small">{{ analysisSummary.peakLabel }}</p>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <h2>Ringkasan analisis</h2>
+            <div class="m4-summary-tiles">
+              <div class="conn-tile info">
+                <span class="tag info">Sampel</span>
+                <strong>{{ analysisData.sample_count }}</strong>
+                <small>data layak pakai</small>
+              </div>
+              <div class="conn-tile" :class="analysisSummary.anomalyCount ? 'warn' : 'ok'">
+                <span class="tag" :class="analysisSummary.anomalyCount ? 'warn' : 'ok'">Anomali</span>
+                <strong>{{ analysisSummary.anomalyCount }}</strong>
+                <small>{{ analysisSummary.anomalyCount ? 'kejadian terdeteksi' : 'kondisi stabil' }}</small>
+              </div>
+              <div class="conn-tile ok" :title="'Kecukupan sampel: ' + analysisData.sample_count + ' dari min. 30 sampel'">
+                <span class="tag" :class="analysisSummary.confidencePct >= 100 ? 'ok' : 'warn'">Keyakinan</span>
+                <strong>{{ analysisSummary.confidencePct }}%</strong>
+                <small>{{ analysisData.sample_count }} / min. 30 sampel</small>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <details class="card m4-prov-details">
+          <summary class="m4-prov-summary">
+            <div class="m4-prov-left">
+              <strong>Detail Provenance &amp; Input Model</strong>
+              <span class="muted small">
+                <code>{{ analysisData.provenance.source }}</code>
+                v{{ analysisData.provenance.version }} &middot; {{ analysisData.provenance.method }}
+              </span>
+            </div>
+            <span class="muted small nowrap">Dibuat {{ formatDateTime(analysisData.provenance.generated_at) }}</span>
+          </summary>
+          <div class="m4-prov-body">
+            <dl class="meta-list compact">
+              <div class="meta-row"><dt>Source</dt><dd><code>{{ analysisData.provenance.source }}</code></dd></div>
+              <div class="meta-row"><dt>Version</dt><dd>v{{ analysisData.provenance.version }}</dd></div>
+              <div class="meta-row"><dt>Method</dt><dd><code>{{ analysisData.provenance.method }}</code></dd></div>
+              <div class="meta-row"><dt>Generated at</dt><dd>{{ formatDateTime(analysisData.provenance.generated_at) }}</dd></div>
+            </dl>
+            <div class="m4-prov-inputs" v-if="analysisData.provenance.inputs && analysisData.provenance.inputs.length">
+              <span class="m4-risk-title">Inputs Model</span>
+              <div class="m4-chip-list">
+                <code class="m4-chip" v-for="(inp, i) in analysisData.provenance.inputs" :key="i">{{ inp }}</code>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Skor Risiko Lahan</h2>
+              <p class="muted small">Evaluasi genangan, kekeringan, pergeseran pH, dan anomali EC pada petak <b>{{ plotNameFor(analysisData.plot_id) }}</b>.</p>
+            </div>
+          </div>
+          <div class="m4-risk-grid">
+            <article class="kpi-card m4-risk-card" v-for="r in analysisData.risks" :key="r.kind">
+              <div class="m4-risk-head">
+                <span class="m4-risk-title">{{ riskLabel(r.kind) }}</span>
+                <span class="tag" :class="riskLevelMeta(r.level).cls">{{ riskLevelMeta(r.level).text }}</span>
+              </div>
+              <strong class="kpi-value">{{ pct(r.score) }}%</strong>
+              <div class="m4-bar"><i :style="{ width: Math.max(pct(r.score), 3) + '%', background: riskLevelMeta(r.level).color }"></i></div>
+              <span class="muted small" v-if="pct(r.confidence) < 100">Keyakinan: {{ pct(r.confidence) }}%</span>
+            </article>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Tren Parameter</h2>
+              <p class="muted small">Nilai aktual terbaru beserta arah tren dan laju perubahan per jam dari Modul 4.</p>
+            </div>
+          </div>
+          <div class="m4-trend-grid" v-if="trendRows.length">
+            <article class="kpi-card m4-trend-card" v-for="t in trendRows" :key="t.parameter">
+              <span class="m4-risk-title">{{ paramLabel(t.parameter) }}</span>
+              <strong class="kpi-value">{{ formatValue(t.parameter, t.current) }}</strong>
+              <span class="trend" :class="t.dir.cls">{{ t.dir.icon }} {{ t.dir.text }}</span>
+              <span class="muted small">Laju: <b>{{ formatSigned(t.slope, 3) }} {{ slopeUnit(t.parameter) }}</b></span>
+              <span class="muted small" v-if="pct(t.confidence) < 100">Keyakinan: {{ pct(t.confidence) }}%</span>
+            </article>
+          </div>
+          <p v-else class="muted small">Belum cukup sampel pada rentang tanggal ini untuk menghitung tren parameter.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Anomali Terdeteksi ({{ filteredAnomalies.length }})</h2>
+              <p class="muted small">Diurutkan dari kejadian terbaru. Gunakan filter parameter dan tingkat untuk meninjau anomali.</p>
+            </div>
+          </div>
+          <div class="filters">
+            <label class="field">
+              <span>Parameter</span>
+              <select v-model="anomalyParamFilter">
+                <option value="all">Semua parameter</option>
+                <option v-for="k in metricKeys" :key="k" :value="k">{{ param[k].label }}</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Tingkat</span>
+              <select v-model="anomalySeverityFilter">
+                <option value="all">Semua tingkat</option>
+                <option value="low">Rendah</option>
+                <option value="medium">Sedang</option>
+                <option value="high">Tinggi</option>
+                <option value="critical">Kritis</option>
+              </select>
+            </label>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Waktu</th><th>Parameter</th><th>Tingkat</th><th>Keterangan</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(an, idx) in filteredAnomalies" :key="an.ts + '|' + an.parameter + '|' + idx">
+                  <td class="nowrap">{{ formatDateTime(an.ts) }}</td>
+                  <td><b>{{ paramLabel(an.parameter) }}</b></td>
+                  <td><span class="tag" :class="riskLevelMeta(an.severity).cls">{{ riskLevelMeta(an.severity).text }}</span></td>
+                  <td>{{ an.description }}</td>
+                </tr>
+                <tr v-if="!filteredAnomalies.length">
+                  <td colspan="4" class="empty-cell">Tidak ada anomali terdeteksi pada filter dan rentang waktu ini.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
+      <div v-else class="state-card empty compact">
+        <h2>Memuat analisis Modul 4...</h2>
+        <p>Mengambil data pembacaan dari Modul 3 untuk dianalisis oleh Modul 4.</p>
+      </div>
+    </section>
+
     <!-- TAB 6 (MODUL 2): KONTROL INTERVAL, TOKEN, PROVISIONING & OFFLINE BUFFER -->
     <section v-if="authUser.role !== 'Viewer'" v-show="tab === 'perangkat_m2' && viewState === 'ready'" class="tab-panel">
       <div class="section-head">

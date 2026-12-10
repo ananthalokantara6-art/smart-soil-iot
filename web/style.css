@@ -1426,3 +1426,146 @@ select { min-height: var(--control-h); }
   color: var(--ok-fg);
   border: 1px solid var(--line);
 }
+
+
+/* ============================================================================
+   MODUL 4: TAB ANALISIS & ANOMALI
+   ============================================================================ */
+.tag.high {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+:root[data-theme="dark"] .tag.high {
+  background: #431c08;
+  color: #fdba74;
+}
+
+.m4-context {
+  margin-top: 6px !important;
+}
+
+.m4-top-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(0, 1.8fr);
+  gap: 14px;
+}
+
+.m4-summary-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.m4-prov-details {
+  padding: 14px 18px;
+}
+
+.m4-prov-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+}
+
+.m4-prov-summary::-webkit-details-marker {
+  display: none;
+}
+
+.m4-prov-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.m4-prov-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.m4-prov-inputs {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.m4-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.m4-chip {
+  font-size: 11.5px;
+  padding: 3px 8px;
+}
+
+.m4-risk-grid,
+.m4-trend-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.m4-risk-card,
+.m4-trend-card {
+  width: 100%;
+  gap: 8px;
+}
+
+.m4-risk-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m4-risk-title {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.m4-bar {
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-soft);
+}
+
+.m4-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.35s ease;
+}
+
+@media (max-width: 1120px) {
+  .m4-top-grid {
+    grid-template-columns: 1fr;
+  }
+  .m4-risk-grid,
+  .m4-trend-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .m4-summary-tiles {
+    grid-template-columns: 1fr;
+  }
+  .m4-risk-grid,
+  .m4-trend-grid {
+    grid-template-columns: 1fr;
+  }
+}

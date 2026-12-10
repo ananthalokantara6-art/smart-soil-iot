@@ -83,6 +83,11 @@
       icon: "M3 12h4l3-8 4 16 3-8h4",
     },
     {
+      key: "analisis",
+      label: "Analisis M4",
+      icon: "M3 3v18h18M7 15l4-4 3 3 5-6",
+    },
+    {
       key: "perangkat_m2",
       label: "Kontrol & Perangkat",
       roles: ["Admin", "Operator"],
@@ -441,6 +446,10 @@
         detailSeries: null,
         compareParam: "moisture",
         compareSeries: {},
+        analysisData: null,
+        analysisError: "",
+        anomalyParamFilter: "all",
+        anomalySeverityFilter: "all",
         alertLevelFilter: "all",
         alertDeviceFilter: "all",
         alertFromInput: toInputValue(alertStart),
@@ -506,7 +515,7 @@
         return "";
       },
       showGlobalRange: function () {
-        return this.tab === "detail" || this.tab === "banding";
+        return this.tab === "detail" || this.tab === "banding" || this.tab === "analisis";
       },
       viewState: function () {
         if (this.devices.length) return "ready";
@@ -704,6 +713,59 @@
           return !problemOnly || row.problem;
         });
       },
+      analysisSummary: function () {
+        const data = this.analysisData;
+        const risks = data && Array.isArray(data.risks) ? data.risks : [];
+        const peak = risks.reduce(function (best, item) {
+          return !best || item.score > best.score ? item : best;
+        }, null);
+        const peakPct = peak ? this.pct(peak.score) : 0;
+        const peakMeta = peak ? this.riskLevelMeta(peak.level) : this.riskLevelMeta("low");
+        const peakLabel = peak && peakPct > 0
+          ? "Risiko utama: " + this.riskLabel(peak.kind)
+          : "Semua indikator dalam batas aman.";
+        const anomalyCount = data && Array.isArray(data.anomalies) ? data.anomalies.length : 0;
+        const confidencePct = peak ? this.pct(peak.confidence) : 0;
+        return {
+          peakPct: peakPct,
+          peakMeta: peakMeta,
+          peakLabel: peakLabel,
+          anomalyCount: anomalyCount,
+          confidencePct: confidencePct,
+        };
+      },
+      trendRows: function () {
+        const data = this.analysisData;
+        const trends = data && Array.isArray(data.trends) ? data.trends : [];
+        const latest = this.selectedLatest;
+        return trends.map((t) => {
+          const cfg = PARAM[t.parameter];
+          const current = latest && cfg ? latest[cfg.field] : null;
+          return {
+            parameter: t.parameter,
+            current: current,
+            slope: t.slope_per_hour,
+            confidence: t.confidence,
+            dir: this.trendDirectionMeta(t.direction),
+          };
+        });
+      },
+      filteredAnomalies: function () {
+        const list = this.analysisData && Array.isArray(this.analysisData.anomalies)
+          ? this.analysisData.anomalies : [];
+        const pFilter = this.anomalyParamFilter;
+        const sFilter = this.anomalySeverityFilter;
+        return list
+          .filter(function (an) {
+            if (pFilter !== "all" && an.parameter !== pFilter) return false;
+            if (sFilter !== "all" && an.severity !== sFilter) return false;
+            return true;
+          })
+          .slice()
+          .sort(function (a, b) {
+            return Date.parse(b.ts) - Date.parse(a.ts);
+          });
+      },
     },
 
     watch: {
@@ -712,6 +774,7 @@
           this.loadDetail();
           this.scheduleRender();
         }
+        if (this.tab === "analisis") this.loadAnalysis();
       },
       selectedParam: function () {
         if (this.tab === "detail") this.loadDetail();
@@ -725,6 +788,7 @@
       tab: function (value) {
         if (value === "detail" && !this._openingDevice) this.loadDetail();
         if (value === "banding") this.loadCompare();
+        if (value === "analisis") this.loadAnalysis();
         this.$nextTick(() => this.renderActiveChart());
       },
       detailSeries: function () {
@@ -926,6 +990,7 @@
         this.rangeTo = to.toISOString();
         if (this.tab === "detail") this.loadDetail();
         if (this.tab === "banding") this.loadCompare();
+        if (this.tab === "analisis") this.loadAnalysis();
       },
       openDevice: function (deviceId) {
         this._openingDevice = true;
@@ -993,6 +1058,7 @@
           if (token !== this._loadToken) return;
           if (this.tab === "detail" && devices.length) await this.loadDetail();
           if (this.tab === "banding" && devices.length) await this.loadCompare();
+          if (this.tab === "analisis" && devices.length) await this.loadAnalysis();
         } catch (error) {
           if (error && error.status === 401) {
             await this.logout(true);
@@ -1102,6 +1168,69 @@
           this.endBusy();
           if (token === this._compareToken) this.scheduleRender();
         }
+      },
+
+      loadAnalysis: async function () {
+        if (!this.selectedDeviceId || !this.authToken) {
+          this.analysisData = null;
+          return;
+        }
+        this.analysisError = "";
+        this.startBusy();
+        try {
+          const url = "/api/v1/devices/" + encodeURIComponent(this.selectedDeviceId) +
+            "/analysis?from=" + encodeURIComponent(this.rangeFrom) +
+            "&to=" + encodeURIComponent(this.rangeTo);
+          this.analysisData = await fetchJson(url, false, this.authToken);
+        } catch (error) {
+          this.analysisData = null;
+          this.analysisError = (error && error.message) || "Gagal memuat analisis Modul 4.";
+        } finally {
+          this.endBusy();
+        }
+      },
+      riskLabel: function (kind) {
+        const labels = {
+          waterlogging: "Genangan",
+          dryness: "Kekeringan",
+          ph_shift: "Pergeseran pH",
+          ec_anomaly: "Anomali EC",
+        };
+        return labels[kind] || String(kind || "-");
+      },
+      riskLevelMeta: function (level) {
+        const map = {
+          low: { cls: "ok", text: "Rendah", color: "#16a34a" },
+          medium: { cls: "warn", text: "Sedang", color: "#d97706" },
+          high: { cls: "high", text: "Tinggi", color: "#ea580c" },
+          critical: { cls: "bad", text: "Kritis", color: "#dc2626" },
+        };
+        return map[level] || { cls: "info", text: String(level || "-"), color: "#2563eb" };
+      },
+      slopeUnit: function (key) {
+        const units = {
+          moisture: "%/jam",
+          temperature: "\u00b0C/jam",
+          npk: "%/jam",
+          ph: "pH/jam",
+          ec: "mS/cm/jam",
+        };
+        return units[key] || "/jam";
+      },
+      shortId: function (id) {
+        return shortId(id);
+      },
+      trendDirectionMeta: function (dir) {
+        return TREND_TXT[dir] || TREND_TXT.stable;
+      },
+      paramLabel: function (key) {
+        return PARAM[key] ? PARAM[key].label : String(key || "-");
+      },
+      pct: function (v) {
+        return isNum(v) ? clampPct(v * 100) : 0;
+      },
+      formatSigned: function (v, dec) {
+        return formatSigned(v, dec);
       },
 
       healthFor: function (device) {
