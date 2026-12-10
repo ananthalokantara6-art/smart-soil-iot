@@ -3,24 +3,22 @@
 use chrono::{Duration, Utc};
 use m3_platform::devices::DeviceMeta;
 use m3_platform::plots::{NewPlot, PlotMeta};
-use m3_platform::{api, SqlitePlatform};
+use m3_platform::{api, OrmPlatform};
 use soil_contracts::mock::FakeSensorGenerator;
 use soil_contracts::{Alert, AlertLevel, AlertSink, DeviceId, PlotId, Provenance, QualityFlag};
 use std::sync::Arc;
 
-fn plot(name: &str, lat: f64, lon: f64, ha: f64, plant: &str) -> PlotMeta {
+fn plot(name: &str, ha: f64, plant: &str) -> PlotMeta {
     PlotMeta::from_new(NewPlot {
         name: name.into(),
-        latitude: Some(lat),
-        longitude: Some(lon),
         area_ha: Some(ha),
         plant: Some(plant.into()),
     })
     .expect("data demo valid")
 }
 
-fn seed(
-    platform: &SqlitePlatform,
+async fn seed(
+    platform: &OrmPlatform,
     device: DeviceId,
     plot_id: PlotId,
     seed: u64,
@@ -42,6 +40,7 @@ fn seed(
         }
         platform
             .ingest_checked(r)
+            .await
             .expect("gagal menyimpan data sensor demo");
     }
 }
@@ -65,15 +64,18 @@ fn alert(plot_id: PlotId, level: AlertLevel, message: &str, minutes_ago: i64) ->
 
 #[tokio::main]
 async fn main() {
-    let platform = Arc::new(SqlitePlatform::open_in_memory().expect("buka database"));
-    let a = plot("Petak Nanas Gambut Blok A", -2.2083, 113.9167, 1.5, "nanas");
-    let b = plot(
-        "Petak Padi Rawa Gambut Blok B",
-        -2.2150,
-        113.9220,
-        2.2,
-        "padi-gambut",
-    );
+    let platform = match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            println!("Menghubungkan ke database ORM: {url}");
+            Arc::new(OrmPlatform::connect(&url).await.expect("buka database"))
+        }
+        _ => {
+            println!("DATABASE_URL belum disetel, memakai ORM in-memory (sqlite::memory:)");
+            Arc::new(OrmPlatform::open_in_memory().await.expect("buka database"))
+        }
+    };
+    let a = plot("Petak Nanas Gambut Blok A", 1.5, "nanas");
+    let b = plot("Petak Padi Rawa Gambut Blok B", 2.2, "padi-gambut");
     let device_a = DeviceId::new();
     let device_b = DeviceId::new();
 
@@ -97,7 +99,10 @@ async fn main() {
             "ESP32-GAMBUT-02",
         ),
     ] {
-        platform.register_plot(meta.clone()).expect("simpan petak");
+        platform
+            .register_plot(meta.clone())
+            .await
+            .expect("simpan petak");
 
         platform
             .register_device(DeviceMeta {
@@ -105,14 +110,13 @@ async fn main() {
                 external_id: Some(ext_id.into()),
                 name: name.into(),
                 region: Some("Kalimantan".into()),
-                latitude: meta.latitude,
-                longitude: meta.longitude,
                 plot_id: Some(meta.plot_id),
                 plant: meta.plant.clone(),
             })
+            .await
             .expect("simpan perangkat");
 
-        seed(&platform, device, meta.plot_id, seed_no, shift, silent);
+        seed(&platform, device, meta.plot_id, seed_no, shift, silent).await;
     }
     for al in [
         alert(
