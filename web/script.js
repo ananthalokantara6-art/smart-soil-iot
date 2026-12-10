@@ -751,6 +751,16 @@
       document.addEventListener("keydown", this._onKeydown);
       if (this.authToken && this.authUser) {
         this.loadAll();
+      } else {
+        fetch("/api/state")
+          .then((res) => {
+            if (res.status === 404) {
+              this.authToken = "demo";
+              this.authUser = { username: "Demo M3", role: "Viewer" };
+              this.loadAll();
+            }
+          })
+          .catch(() => {});
       }
     },
 
@@ -958,7 +968,7 @@
             fetchJson("/api/v1/devices", false, tok),
             fetchJson("/api/v1/overview?hours=24", false, tok),
             fetchJson("/api/v1/alerts?from=" + encodeURIComponent(alertsFrom) + "&dedupe_secs=1800", false, tok),
-            fetchJson("/api/state", false, tok),
+            fetchJson("/api/state", true, tok),
           ]);
           if (token !== this._loadToken) return;
 

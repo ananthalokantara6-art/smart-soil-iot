@@ -236,7 +236,6 @@
             <h3>Lokasi &amp; Metadata</h3>
             <dl class="meta-list">
               <div class="meta-row"><dt>Wilayah</dt><dd>{{ row.device.region || '\u2014' }}</dd></div>
-              <div class="meta-row"><dt>Koordinat</dt><dd>{{ coordinates(row.device) }}</dd></div>
               <div class="meta-row"><dt>Tanaman</dt><dd>{{ plantName(row.device) }}</dd></div>
               <div class="meta-row"><dt>Plot / lahan</dt><dd>{{ row.plot ? row.plot.name : '\u2014' }}</dd></div>
               <div class="meta-row"><dt>Luas lahan</dt><dd>{{ row.plot ? formatArea(row.plot.area_ha) : '\u2014' }}</dd></div>
@@ -294,7 +293,6 @@
           <h3>Lokasi &amp; Metadata</h3>
           <dl class="meta-list">
             <div class="meta-row"><dt>Wilayah</dt><dd>{{ selectedRow.device.region || '\u2014' }}</dd></div>
-            <div class="meta-row"><dt>Koordinat</dt><dd>{{ coordinates(selectedRow.device) }}</dd></div>
             <div class="meta-row"><dt>Tanaman</dt><dd>{{ plantName(selectedRow.device) }}</dd></div>
             <div class="meta-row"><dt>Plot / lahan</dt><dd>{{ selectedPlot ? selectedPlot.name : '\u2014' }}</dd></div>
             <div class="meta-row"><dt>Luas lahan</dt><dd>{{ selectedPlot ? formatArea(selectedPlot.area_ha) : '\u2014' }}</dd></div>
