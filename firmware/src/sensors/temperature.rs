@@ -8,6 +8,37 @@ pub struct TemperatureReading {
     pub celsius: f32,
 }
 
+/// Menghitung CRC-8 Maxim/Dallas secara murni menggunakan `fold`.
+pub fn crc8(data: &[u8]) -> u8 {
+    data.iter().fold(0u8, |crc, &byte| {
+        (0..8)
+            .fold((crc, byte), |(c, b), _| {
+                let mix = (c ^ b) & 0x01;
+                let next_c = if mix != 0 { (c >> 1) ^ 0x8C } else { c >> 1 };
+                (next_c, b >> 1)
+            })
+            .0
+    })
+}
+
+/// Validasi dan konversi murni 9-byte scratchpad DS18B20 menjadi suhu Celsius.
+pub fn parse_scratchpad(scratchpad: &[u8; 9]) -> Option<TemperatureReading> {
+    if *scratchpad == [0u8; 9] || *scratchpad == [0xFF; 9] {
+        return None;
+    }
+    if crc8(&scratchpad[..8]) != scratchpad[8] {
+        return None;
+    }
+
+    let raw = i16::from_le_bytes([scratchpad[0], scratchpad[1]]);
+    let celsius = (raw as f32) / 16.0;
+    if celsius.is_finite() && (-55.0..=125.0).contains(&celsius) {
+        Some(TemperatureReading { celsius })
+    } else {
+        None
+    }
+}
+
 pub struct Ds18b20Sensor<'d> {
     pin: Flex<'d>,
 }
@@ -79,22 +110,6 @@ impl<'d> Ds18b20Sensor<'d> {
         byte
     }
 
-    fn crc8(data: &[u8]) -> u8 {
-        let mut crc = 0u8;
-        for &byte in data {
-            let mut b = byte;
-            for _ in 0..8 {
-                let mix = (crc ^ b) & 0x01;
-                crc >>= 1;
-                if mix != 0 {
-                    crc ^= 0x8C;
-                }
-                b >>= 1;
-            }
-        }
-        crc
-    }
-
     /// Memicu konversi suhu (butuh ~750ms di dalam chip DS18B20 sebelum dibaca)
     pub fn start_conversion(&mut self) -> bool {
         if !self.reset() {
@@ -118,20 +133,6 @@ impl<'d> Ds18b20Sensor<'d> {
             *slot = self.read_byte();
         }
 
-        // Tolak bus short (semua 0x00) atau putus (semua 0xFF)
-        if scratchpad == [0u8; 9] || scratchpad == [0xFF; 9] {
-            return None;
-        }
-        if Self::crc8(&scratchpad[..8]) != scratchpad[8] {
-            return None;
-        }
-
-        let raw = i16::from_le_bytes([scratchpad[0], scratchpad[1]]);
-        let celsius = (raw as f32) / 16.0;
-        if (-55.0..=125.0).contains(&celsius) {
-            Some(TemperatureReading { celsius })
-        } else {
-            None
-        }
+        parse_scratchpad(&scratchpad)
     }
 }

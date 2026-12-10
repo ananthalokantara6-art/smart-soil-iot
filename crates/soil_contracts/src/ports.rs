@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 
 use crate::analysis::{Alert, AnalysisResult};
 use crate::error::Result;
-use crate::expert::{GrowthStage, Recommendation};
+use crate::expert::{GrowthStage, PlantProfile, Recommendation, TreatmentRule};
 use crate::ids::{DeviceId, PlantId, PlotId, UserId};
 use crate::plugin::PluginMeta;
 use crate::reading::{RawReading, ReadingWindow, SoilReading};
@@ -62,4 +62,24 @@ pub trait RuleEvaluator: Send + Sync {
 #[async_trait]
 pub trait AlertSink: Send + Sync {
     async fn raise(&self, alert: Alert) -> Result<()>;
+}
+
+/// M5 mengimplementasikan: katalog tanaman untuk dashboard pakar (fitur "tambah
+/// tanaman" dan "filter nama tanaman yang ditanam").
+#[async_trait]
+pub trait PlantCatalog: Send + Sync {
+    async fn list_plants(&self) -> Result<Vec<PlantProfile>>;
+    async fn add_plant(&self, profile: PlantProfile) -> Result<()>;
+    /// Menandai petak sebagai sedang menanam suatu tanaman.
+    async fn assign_plot(&self, plot_id: PlotId, plant_id: PlantId) -> Result<()>;
+    /// Petak aktif yang sedang menanam `plant_id` (dukungan fitur filter).
+    async fn plots_by_plant(&self, plant_id: &PlantId) -> Result<Vec<PlotId>>;
+}
+
+/// M5 mengimplementasikan: basis aturan perlakuan per tanaman yang bisa ditulis
+/// pakar lewat dashboard (fitur "tambah data rekomendasi perlakuan tanaman").
+#[async_trait]
+pub trait RuleRepository: Send + Sync {
+    async fn list_rules(&self, plant_id: &PlantId) -> Result<Vec<TreatmentRule>>;
+    async fn upsert_rule(&self, rule: TreatmentRule) -> Result<()>;
 }

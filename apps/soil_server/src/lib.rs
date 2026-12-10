@@ -16,11 +16,15 @@ use m1_sensing::RangeValidator;
 use m2_gateway::{Gateway, StaticDirectory};
 use m3_platform::SqlitePlatform;
 use m4_analytics::ThresholdAnalyzer;
-use m5_expert::BasicRuleEvaluator;
+use m5_expert::knowledge_base::{InMemoryRuleRepository, KnowledgeBaseRuleEvaluator};
 use m6_plugin::PluginRegistry;
 
 pub struct App {
     pub platform: Arc<SqlitePlatform>,
+    /// Basis aturan pakar M5 (dapat diisi lewat dashboard pakar); dipakai oleh
+    /// `KnowledgeBaseRuleEvaluator` yang terpasang di `registry`, jatuh ke aturan
+    /// dasar M5 selama belum ada aturan pakar yang cocok untuk tanaman/fase/risiko.
+    pub rules: Arc<InMemoryRuleRepository>,
     pub registry: PluginRegistry,
     gateway: Gateway,
     plot_id: PlotId,
@@ -54,13 +58,17 @@ impl App {
             platform.clone(),
         );
 
-        // M4 dan M5 masuk lewat M6 sebagai plugin.
+        // M4 dan M5 masuk lewat M6 sebagai plugin. Evaluator M5 memakai basis
+        // pengetahuan pakar (`rules`); tanpa aturan pakar yang cocok, dia jatuh
+        // ke aturan dasar bawaan M5 (lihat `KnowledgeBaseRuleEvaluator`).
+        let rules = Arc::new(InMemoryRuleRepository::new());
         let mut registry = PluginRegistry::new();
         registry.install(&ThresholdAnalyzer)?;
-        registry.install(&BasicRuleEvaluator)?;
+        registry.install(&KnowledgeBaseRuleEvaluator::new(rules.clone()))?;
 
         Ok(Self {
             platform,
+            rules,
             registry,
             gateway,
             plot_id,

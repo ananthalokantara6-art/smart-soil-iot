@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>M5 - Dashboard Pakar Tanaman</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Dashboard Pakar &mdash; M5 Sistem Pakar Tanaman</h1>
+      <p class="subtitle">
+        Kelola katalog tanaman, tulis aturan perlakuan, dan lihat petak yang sedang
+        menanam tanaman tertentu.
+      </p>
+      <nav class="tabs">
+        <button type="button" class="tab active" data-view="view-plant">🌱 Tambah tanaman</button>
+        <button type="button" class="tab" data-view="view-rule">📋 Rekomendasi perlakuan</button>
+        <button type="button" class="tab" data-view="view-assign">🔍 Filter petak</button>
+      </nav>
+    </header>
+
+    <main>
+      <section class="card view active" id="view-plant">
+        <h2>Tambah tanaman</h2>
+        <form id="form-plant">
+          <label>
+            Id tanaman
+            <input name="plant_id" placeholder="mis. nanas" required />
+          </label>
+          <label>
+            Nama tampilan
+            <input name="display_name" placeholder="mis. Nanas" required />
+          </label>
+          <label>
+            Fase tumbuh yang relevan (boleh kosong = semua fase)
+            <select name="applicable_stages" multiple size="5">
+              <option value="seedling">Seedling</option>
+              <option value="vegetative">Vegetative</option>
+              <option value="flowering">Flowering</option>
+              <option value="fruiting">Fruiting</option>
+              <option value="harvest">Harvest</option>
+            </select>
+          </label>
+          <label>
+            Catatan (opsional)
+            <textarea name="notes" rows="2"></textarea>
+          </label>
+          <button type="submit">Tambah tanaman</button>
+        </form>
+        <p class="status" id="status-plant"></p>
+        <h3>Katalog tanaman</h3>
+        <table id="table-plants">
+          <thead>
+            <tr>
+              <th>Id</th>
+              <th>Nama</th>
+              <th>Fase relevan</th>
+              <th>Catatan</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="card view" id="view-rule">
+        <h2>Tambah data rekomendasi perlakuan</h2>
+        <form id="form-rule">
+          <label>
+            Id aturan
+            <input name="rule_id" placeholder="mis. R-NANAS-DRY" required />
+          </label>
+          <label>
+            Tanaman
+            <select name="plant_id" id="rule-plant-select" required></select>
+          </label>
+          <label>
+            Fase tumbuh (kosong = semua fase)
+            <select name="stage">
+              <option value="">(semua fase)</option>
+              <option value="seedling">Seedling</option>
+              <option value="vegetative">Vegetative</option>
+              <option value="flowering">Flowering</option>
+              <option value="fruiting">Fruiting</option>
+              <option value="harvest">Harvest</option>
+            </select>
+          </label>
+          <label>
+            Risiko pemicu
+            <select name="risk_kind">
+              <option value="waterlogging">Waterlogging</option>
+              <option value="dryness">Dryness</option>
+              <option value="ph_shift">PhShift</option>
+              <option value="ec_anomaly">EcAnomaly</option>
+            </select>
+          </label>
+          <label>
+            Ambang minimum
+            <select name="min_level">
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high" selected>High</option>
+              <option value="critical">Critical</option>
+            </select>
+          </label>
+          <label>
+            Tindakan yang disarankan
+            <input name="action" placeholder="mis. Siram nanas 2x sehari" required />
+          </label>
+          <label>
+            Prioritas
+            <select name="priority">
+              <option value="low">Low</option>
+              <option value="normal" selected>Normal</option>
+              <option value="urgent">Urgent</option>
+            </select>
+          </label>
+          <label>
+            Rasional / alasan
+            <textarea name="rationale" rows="2" placeholder="mengapa aturan ini dibuat"></textarea>
+          </label>
+          <button type="submit">Simpan aturan</button>
+        </form>
+        <p class="status" id="status-rule"></p>
+        <h3>Aturan tersimpan untuk tanaman terpilih</h3>
+        <select id="rules-plant-filter"></select>
+        <table id="table-rules">
+          <thead>
+            <tr>
+              <th>Id</th>
+              <th>Versi</th>
+              <th>Fase</th>
+              <th>Kondisi</th>
+              <th>Tindakan</th>
+              <th>Prioritas</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="card view" id="view-assign">
+        <h2>Filter petak berdasarkan tanaman yang ditanam</h2>
+        <form id="form-assign">
+          <label>
+            Tanaman
+            <select name="plant_id" id="assign-plant-select" required></select>
+          </label>
+          <label>
+            Id petak (kosongkan untuk membuat id contoh baru)
+            <input name="plot_id" placeholder="uuid petak, opsional" />
+          </label>
+          <button type="submit">Tandai petak menanam tanaman ini</button>
+        </form>
+        <p class="status" id="status-assign"></p>
+
+        <label>
+          Tampilkan petak yang menanam
+          <select id="filter-plant-select"></select>
+        </label>
+        <ul id="list-plots"></ul>
+      </section>
+    </main>
+
+    <script src="/script.js"></script>
+  </body>
+</html>

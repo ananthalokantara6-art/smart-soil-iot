@@ -3,12 +3,25 @@ use esp_hal::analog::adc::{Adc, AdcPin};
 use esp_hal::peripherals::{ADC1, GPIO34};
 
 use crate::config::{ADC_AVG_SAMPLES, MOISTURE_DRY_RAW, MOISTURE_WET_RAW};
+use crate::filter::median_u16;
 use crate::sensors::delay_ms;
 
 #[derive(Clone, Copy)]
 pub struct MoistureReading {
     pub raw: u16,
     pub pct: f32,
+}
+
+/// Konversi murni nilai mentah ADC ke persentase kelembapan tanah.
+pub fn raw_to_moisture(raw: u16, dry_raw: u16, wet_raw: u16) -> MoistureReading {
+    let span = (dry_raw as f32) - (wet_raw as f32);
+    let pct = if span.abs() > f32::EPSILON {
+        (((dry_raw as f32) - (raw as f32)) / span * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+
+    MoistureReading { raw, pct }
 }
 
 pub struct MoistureSensor<'d> {
@@ -21,25 +34,17 @@ impl<'d> MoistureSensor<'d> {
     }
 
     pub fn read(&mut self, adc: &mut Adc<'d, ADC1<'d>, Blocking>) -> MoistureReading {
-        let mut sum: u32 = 0;
-        for _ in 0..ADC_AVG_SAMPLES {
-            let sample = loop {
+        let mut samples = [0u16; ADC_AVG_SAMPLES];
+        for slot in samples.iter_mut() {
+            *slot = loop {
                 if let Ok(v) = adc.read_oneshot(&mut self.pin) {
                     break v;
                 }
             };
-            sum += sample as u32;
             delay_ms(2);
         }
 
-        let raw = (sum / ADC_AVG_SAMPLES as u32) as u16;
-        let span = (MOISTURE_DRY_RAW as f32) - (MOISTURE_WET_RAW as f32);
-        let pct = if span.abs() > f32::EPSILON {
-            (((MOISTURE_DRY_RAW as f32) - (raw as f32)) / span * 100.0).clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
-
-        MoistureReading { raw, pct }
+        let raw = median_u16::<ADC_AVG_SAMPLES>(&samples).unwrap_or(0);
+        raw_to_moisture(raw, MOISTURE_DRY_RAW, MOISTURE_WET_RAW)
     }
 }
