@@ -29,6 +29,7 @@ Status: `todo` / `partial` / `done`.
 | M4-13 | M4 | Resep DSS gabungan: irigasi dari pembacaan terakhir, ameliorasi dari rata-rata pH, hanya pembacaan usable | `decision::tests::irrigation_follows_latest_reading_not_the_mean`, `ignores_bad_quality_readings`, `prescribes_both_actions_for_dry_acidic_soil` | done |
 | M4-14 | M4 | Dashboard CLI/ASCII murni: nilai di layar hanya dari masukan, panel kelembapan, pH, EC, risiko, tren, anomali, rekomendasi | `presentation::tests::contract_every_displayed_value_comes_from_the_inputs`, `contract_same_inputs_give_identical_output`, `contract_render_code_has_no_clock_or_random_source`, `multi_param_view_shows_moisture_ph_and_ec_panels` | done |
 | M4-15 | M4 | Skor SQI tampil di dashboard | `analytics::sqi::tests`, `presentation::tests::acidic_soil_dashboard_shows_lime`, `examples/dss_demo.rs` | done |
+| M4-16 | M4 | Prakiraan kondisi tanah multi-horizon (+3j..+24j) berbasis EMA + regresi tren, clamping fisik, peluruhan confidence, ETA ambang kritis, serta proyeksi SQI & risiko | `analytics::forecast::tests` | done |
 | M5-01 | M5 | Rekomendasi khusus tanaman dan fase tumbuh | `m5_expert::tests` | partial |
 | M5-02 | M5 | Rekomendasi dapat ditelusuri (aturan yang menyala) | `m5_expert::tests::fired_rules_are_recorded` | done |
 | M5-03 | M5 | Dashboard pakar: tambah tanaman ke katalog, tolak id duplikat | `m5_expert::catalog::tests::add_plant_then_list_returns_it`, `add_plant_rejects_duplicate_id` | done |

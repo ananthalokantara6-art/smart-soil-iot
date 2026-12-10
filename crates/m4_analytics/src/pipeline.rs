@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use soil_contracts::{AnalysisResult, Confidence, Parameter, Provenance, ReadingWindow, Trend};
 
-use crate::analytics::{anomaly, statistics, trends};
+use crate::analytics::{anomaly, forecast, sqi, statistics, trends};
 use crate::error::{Result, SoilError};
 use crate::{ID, VERSION};
 
@@ -74,6 +74,51 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
         Parameter::Npk => "mean_npk_pct",
     };
 
+    let mean_moisture = mean_for(Parameter::Moisture).unwrap_or(0.0);
+    let mean_ph = mean_for(Parameter::Ph);
+    let mean_ec = mean_for(Parameter::Ec);
+
+    let sqi_inputs: Vec<String> = mean_ph
+        .zip(mean_ec)
+        .and_then(|(ph, ec)| {
+            sqi::calculate_sqi(f64::from(mean_moisture), f64::from(ph), f64::from(ec)).ok()
+        })
+        .map(|idx| {
+            vec![
+                format!("sqi_score={:.1}", idx.score),
+                format!("sqi_category={:?}", idx.category),
+            ]
+        })
+        .unwrap_or_default();
+
+    let forecast_inputs: Vec<String> = forecast::forecast_soil(window)
+        .ok()
+        .and_then(|rep| {
+            rep.horizons
+                .into_iter()
+                .find(|h| (h.horizon_hours - 12.0).abs() < f32::EPSILON)
+        })
+        .map(|h12| {
+            let moisture_entry = h12
+                .parameters
+                .iter()
+                .find(|p| p.parameter == Parameter::Moisture)
+                .map(|p| format!("forecast_12h_moisture_pct={:.2}", p.predicted_value));
+            let sqi_entry = h12
+                .predicted_sqi
+                .map(|s| format!("forecast_12h_sqi={:.1}({:?})", s.score, s.category));
+            let conf_entry = Some(format!(
+                "forecast_12h_confidence={:.2}",
+                h12.confidence.value()
+            ));
+            moisture_entry
+                .into_iter()
+                .chain(sqi_entry)
+                .chain(conf_entry)
+                .collect()
+        })
+        .unwrap_or_default();
+
     let inputs: Vec<String> =
         [
             format!("samples={}", moisture.len()),
@@ -83,11 +128,9 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
         .chain(per_param.iter().filter_map(|&(param, mean, _)| {
             mean.map(|avg| format!("{}={avg:.2}", param_label(param)))
         }))
+        .chain(sqi_inputs)
+        .chain(forecast_inputs)
         .collect();
-
-    let mean_moisture = mean_for(Parameter::Moisture).unwrap_or(0.0);
-    let mean_ph = mean_for(Parameter::Ph);
-    let mean_ec = mean_for(Parameter::Ec);
 
     let trends: Vec<Trend> = per_param
         .into_iter()
