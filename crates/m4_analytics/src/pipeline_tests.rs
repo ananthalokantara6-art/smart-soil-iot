@@ -75,6 +75,26 @@ fn pipeline_processes_all_parameters_and_smooths_trends() {
         .inputs
         .iter()
         .any(|s| s.contains("mean_ec_ms_cm=")));
+    assert!(result
+        .provenance
+        .inputs
+        .iter()
+        .any(|s| s.contains("sqi_score=")));
+    assert!(result
+        .provenance
+        .inputs
+        .iter()
+        .any(|s| s.contains("sqi_category=")));
+    assert!(result
+        .provenance
+        .inputs
+        .iter()
+        .any(|s| s.contains("forecast_12h_moisture_pct=")));
+    assert!(result
+        .provenance
+        .inputs
+        .iter()
+        .any(|s| s.contains("forecast_12h_sqi=")));
 }
 
 #[test]
