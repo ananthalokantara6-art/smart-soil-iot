@@ -59,13 +59,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.platform.alerts_for(&plot).await?.len()
     );
     Ok(())
+
+    println!(
+        "Peringatan        : {}",
+        app.platform.alerts_for(&plot).await?.len()
+    );
+
+    let router = m3_platform::api::router_with_analyzer(
+        app.platform.clone(),
+        None,
+        app.registry.analyzers().into_iter().next(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    println!("Dashboard web: http://127.0.0.1:3000");
+    axum::serve(listener, router).await?;
+
+    Ok(())
 }
 
-let router = m3_platform::api::router_with_analyzer(
-    app.platform.clone(),
-    None,
-    app.registry.analyzers().into_iter().next(),
-);
-let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-println!("Dashboard web: http://127.0.0.1:3000");
-axum::serve(listener, router).await?;
