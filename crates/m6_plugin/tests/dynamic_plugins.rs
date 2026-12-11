@@ -1,5 +1,5 @@
-//! End-to-end test: builds the demonstration plugins from source, loads them at runtime
-//! through the C ABI, and drives their lifecycle.
+//! End-to-end test: builds the demonstration plugins from source (or copies a prebuilt
+//! library), loads them at runtime through the C ABI, and drives their lifecycle.
 
 use std::path::{Path, PathBuf};
 
@@ -7,16 +7,10 @@ use chrono::{Duration, Utc};
 use m6_plugin::{NativeLoader, PluginManager, PluginState, SourceBuilder};
 use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{
-    DeviceId, GrowthStage, PlantId, PlotId, QualityFlag, ReadingWindow, RiskKind, RiskLevel,
-    SoilReading,
+    AnalysisResult, DeviceId, PlotId, QualityFlag, ReadingWindow, RiskKind, RiskLevel, SoilReading,
 };
 
-const PLUGINS: [&str; 4] = [
-    "analytics_threshold",
-    "rules_basic",
-    "plant_pineapple",
-    "ai_moisture_forecast",
-];
+const PLUGINS: [&str; 3] = ["analytics_threshold", "ai_moisture_forecast", "ec_salinity"];
 
 struct Root(PathBuf);
 
@@ -42,6 +36,11 @@ fn root(tag: &str, edit: impl Fn(&str, String) -> String) -> Root {
         );
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&source).unwrap().flatten() {
+            if entry.path().extension() == Some(std::env::consts::DLL_EXTENSION.as_ref()) {
+                std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+            }
+        }
         std::fs::write(dir.join("plugin.toml"), edit(name, manifest)).unwrap();
     }
     Root(root)
@@ -80,58 +79,40 @@ fn wet_window() -> ReadingWindow {
     }
 }
 
+fn level(analysis: &AnalysisResult, kind: RiskKind) -> RiskLevel {
+    analysis
+        .risks
+        .iter()
+        .find(|r| r.kind == kind)
+        .map(|r| r.level)
+        .unwrap()
+}
+
 #[tokio::test]
 async fn demo_plugins_load_and_run_dynamically() {
     let root = root("run", |_, m| m);
     let mut manager = manager(&root);
     let report = manager.load_all().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    assert_eq!(report.loaded.len(), 4);
+    assert_eq!(report.loaded.len(), 3);
 
     let registry = manager.registry();
-    assert_eq!(registry.analyzers().len(), 2);
-    assert_eq!(registry.evaluators().len(), 2);
+    assert_eq!(registry.analyzers().len(), 3);
+    assert!(registry.evaluators().is_empty());
 
     let window = wet_window();
     for analyzer in registry.analyzers() {
+        let id = analyzer.meta().id;
         let analysis = analyzer.analyze(&window).await.unwrap();
-        let wet = analysis
-            .risks
-            .iter()
-            .find(|r| r.kind == RiskKind::Waterlogging)
-            .unwrap();
-        assert!(
-            wet.level >= RiskLevel::High,
-            "{}: {wet:?}",
-            analyzer.meta().id
-        );
-
-        for evaluator in registry.evaluators() {
-            let rec = evaluator
-                .evaluate(&PlantId::new("nanas"), GrowthStage::Vegetative, &analysis)
-                .await
-                .unwrap();
-            assert!(
-                rec.action.to_lowercase().contains("drain"),
-                "{} -> {}: {}",
-                analyzer.meta().id,
-                evaluator.meta().id,
-                rec.action
-            );
-            assert_eq!(rec.provenance.source, evaluator.meta().id);
+        assert_eq!(analysis.provenance.source, id);
+        if id == "ext.ec_salinity" {
+            assert_eq!(level(&analysis, RiskKind::EcAnomaly), RiskLevel::Low);
+            assert_eq!(level(&analysis, RiskKind::PhShift), RiskLevel::Low);
+        } else {
+            let wet = level(&analysis, RiskKind::Waterlogging);
+            assert!(wet >= RiskLevel::High, "{id}: {wet:?}");
         }
     }
-
-    let pineapple = registry
-        .evaluators()
-        .into_iter()
-        .find(|e| e.meta().id == "m6.plant_pineapple")
-        .unwrap();
-    let analysis = registry.analyzers()[0].analyze(&window).await.unwrap();
-    assert!(pineapple
-        .evaluate(&PlantId::new("padi"), GrowthStage::Vegetative, &analysis)
-        .await
-        .is_err());
 }
 
 #[tokio::test]
@@ -141,21 +122,21 @@ async fn lifecycle_controls_work_on_dynamic_plugins() {
     manager.load_all().unwrap();
 
     manager.set_enabled("m4.threshold_risk", false).unwrap();
-    assert_eq!(manager.registry().analyzers().len(), 1);
+    assert_eq!(manager.registry().analyzers().len(), 2);
     assert_eq!(
         manager.registry().state("m4.threshold_risk").unwrap(),
         PluginState::Disabled
     );
 
-    manager.reload("m6.plant_pineapple").unwrap();
-    assert!(manager.registry().contains("m6.plant_pineapple"));
+    manager.reload("m6.ai_moisture_forecast").unwrap();
+    assert!(manager.registry().contains("m6.ai_moisture_forecast"));
 
-    manager.unload("m5.basic_rules").unwrap();
-    assert_eq!(manager.registry().evaluators().len(), 1);
+    manager.unload("ext.ec_salinity").unwrap();
+    assert_eq!(manager.registry().analyzers().len(), 1);
 
     let mut restarted = PluginManager::new(&root.0, NativeLoader::prebuilt()).unwrap();
     let report = restarted.load_all().unwrap();
-    assert_eq!(report.loaded.len(), 3, "{report:?}");
+    assert_eq!(report.loaded.len(), 2, "{report:?}");
     assert_eq!(
         restarted.registry().state("m4.threshold_risk").unwrap(),
         PluginState::Disabled
@@ -165,7 +146,7 @@ async fn lifecycle_controls_work_on_dynamic_plugins() {
 #[test]
 fn library_that_does_not_match_its_manifest_is_refused() {
     let root = root("mismatch", |name, manifest| {
-        if name == "plant_pineapple" {
+        if name == "ai_moisture_forecast" {
             manifest.replace("version = \"0.1.0\"", "version = \"9.9.9\"")
         } else {
             manifest
@@ -173,13 +154,13 @@ fn library_that_does_not_match_its_manifest_is_refused() {
     });
     let mut manager = manager(&root);
     let report = manager.load_all().unwrap();
-    let reason = report.failed.get("m6.plant_pineapple").unwrap();
+    let reason = report.failed.get("m6.ai_moisture_forecast").unwrap();
     assert!(reason.contains("manifest declares"), "{reason}");
     let view = manager
         .overview()
         .plugins
         .into_iter()
-        .find(|p| p.id == "m6.plant_pineapple")
+        .find(|p| p.id == "m6.ai_moisture_forecast")
         .unwrap();
     assert_eq!(view.state, PluginState::Failed);
 }

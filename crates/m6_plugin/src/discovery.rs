@@ -74,7 +74,7 @@ pub fn discover(root: &Path) -> Result<Discovery> {
         }
     }
     Ok(discovery)
-}
+}// !.Fix
 
 fn accept(discovery: &mut Discovery, file: ManifestFile) {
     let Ok(version) = file.manifest.parsed_version() else {
@@ -129,7 +129,7 @@ fn sub_dirs(dir: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(dirs)
-}
+}// !.Fix
 
 #[cfg(test)]
 mod tests {

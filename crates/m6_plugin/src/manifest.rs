@@ -161,7 +161,7 @@ impl ManifestFile {
             candidates.push(source.join("target").join("release").join(&file));
         }
         candidates
-    }
+    }// !.Fix
 
     /// First existing library candidate.
     pub fn find_library(&self) -> Option<PathBuf> {
