@@ -88,15 +88,17 @@ fn sample_alert(plot: PlotId, message: &str, minutes_ago: i64) -> Alert {
     }
 }
 
-async fn register(platform: &OrmPlatform, name: &str) -> PlotId {
+fn register(platform: &SqlitePlatform, name: &str) -> PlotId {
     let meta = PlotMeta::from_new(NewPlot {
         name: name.into(),
+        latitude: None,
+        longitude: None,
         area_ha: None,
         plant: None,
     })
     .unwrap();
     let id = meta.plot_id;
-    platform.register_plot(meta).await.unwrap();
+    platform.register_plot(meta).unwrap();
     id
 }
 
@@ -128,10 +130,7 @@ fn plot_id_list_parsing() {
 
 #[tokio::test]
 async fn dashboard_and_assets_are_served() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let (status, body) = call(addr, "GET", "/", &[], "").await;
     assert_eq!(status, 200);
     assert!(body.contains("Smart Soil IoT"));
@@ -141,10 +140,7 @@ async fn dashboard_and_assets_are_served() {
 
 #[tokio::test]
 async fn post_reading_then_read_latest_and_reject_duplicate() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let plot = PlotId::new();
     let body = serde_json::to_string(&sample(plot, Utc::now() - Duration::minutes(1))).unwrap();
 
@@ -168,10 +164,7 @@ async fn post_reading_then_read_latest_and_reject_duplicate() {
 
 #[tokio::test]
 async fn latest_without_data_is_404_with_json_error() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let path = format!("/api/v1/plots/{}/latest", PlotId::new());
     let (status, resp) = call(addr, "GET", &path, &[], "").await;
     assert_eq!(status, 404);
@@ -180,10 +173,7 @@ async fn latest_without_data_is_404_with_json_error() {
 
 #[tokio::test]
 async fn invalid_readings_are_rejected() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let mut bad = sample(PlotId::new(), Utc::now());
     bad.moisture_pct = 150.0;
     let body = serde_json::to_string(&bad).unwrap();
@@ -206,10 +196,7 @@ async fn invalid_readings_are_rejected() {
 
 #[tokio::test]
 async fn batch_counts_inserted_duplicates_and_rejected() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let plot = PlotId::new();
     let good = sample(plot, Utc::now() - Duration::minutes(2));
     let mut bad = sample(plot, Utc::now() - Duration::minutes(1));
@@ -230,7 +217,7 @@ async fn batch_counts_inserted_duplicates_and_rejected() {
 #[tokio::test]
 async fn write_endpoints_require_token_when_configured() {
     let app = router_with_token(
-        Arc::new(OrmPlatform::open_in_memory().await.unwrap()),
+        Arc::new(SqlitePlatform::open_in_memory().unwrap()),
         Some("rahasia".into()),
     );
     let addr = spawn(app).await;
@@ -288,10 +275,7 @@ async fn write_endpoints_require_token_when_configured() {
 
 #[tokio::test]
 async fn create_plot_validates_input() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let (status, _) = call(addr, "POST", "/api/v1/plots", &[], r#"{"name":"  "}"#).await;
     assert_eq!(status, 400);
     let (status, resp) = call(
@@ -299,7 +283,7 @@ async fn create_plot_validates_input() {
         "POST",
         "/api/v1/plots",
         &[],
-        r#"{"name":"Petak A","area_ha":1.5}"#,
+        r#"{"name":"Petak A","latitude":-0.5,"longitude":117.1,"area_ha":1.5}"#,
     )
     .await;
     assert_eq!(status, 201);
@@ -308,13 +292,12 @@ async fn create_plot_validates_input() {
 
 #[tokio::test]
 async fn series_validates_range_and_aggregates() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
-    let plot = register(&platform, "Petak A").await;
+    let platform = Arc::new(SqlitePlatform::open_in_memory().unwrap());
+    let plot = register(&platform, "Petak A");
     let now = Utc::now();
     for i in 1..=6 {
         platform
             .ingest_checked(sample(plot, now - Duration::minutes(i * 10)))
-            .await
             .unwrap();
     }
     let addr = spawn(router(platform)).await;
@@ -337,7 +320,7 @@ async fn series_validates_range_and_aggregates() {
 
 #[tokio::test]
 async fn health_reports_no_data_then_online() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
+    let platform = Arc::new(SqlitePlatform::open_in_memory().unwrap());
     let plot = PlotId::new();
     let addr = spawn(router(platform.clone())).await;
     let path = format!("/api/v1/plots/{plot}/health");
@@ -348,7 +331,6 @@ async fn health_reports_no_data_then_online() {
 
     platform
         .ingest_checked(sample(plot, Utc::now() - Duration::minutes(1)))
-        .await
         .unwrap();
     let (_, resp) = call(addr, "GET", &path, &[], "").await;
     assert_eq!(json(&resp)["status"], "online");
@@ -356,15 +338,12 @@ async fn health_reports_no_data_then_online() {
 
 #[tokio::test]
 async fn compare_validates_input_and_ranks_plots() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
-    let (a, b) = (
-        register(&platform, "A").await,
-        register(&platform, "B").await,
-    );
+    let platform = Arc::new(SqlitePlatform::open_in_memory().unwrap());
+    let (a, b) = (register(&platform, "A"), register(&platform, "B"));
     for (plot, moisture) in [(a, 40.0_f32), (b, 80.0_f32)] {
         let mut r = sample(plot, Utc::now() - Duration::minutes(5));
         r.moisture_pct = moisture;
-        platform.ingest_checked(r).await.unwrap();
+        platform.ingest_checked(r).unwrap();
     }
     let addr = spawn(router(platform)).await;
 
@@ -403,7 +382,7 @@ async fn compare_validates_input_and_ranks_plots() {
 
 #[tokio::test]
 async fn alerts_can_be_filtered_and_deduplicated() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
+    let platform = Arc::new(SqlitePlatform::open_in_memory().unwrap());
     let plot = PlotId::new();
     for minutes_ago in [30, 20, 10] {
         platform
@@ -446,10 +425,7 @@ async fn alerts_can_be_filtered_and_deduplicated() {
 
 #[tokio::test]
 async fn overview_on_empty_platform_is_valid() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let (status, resp) = call(addr, "GET", "/api/v1/overview", &[], "").await;
     assert_eq!(status, 200);
     let v = json(&resp);
@@ -460,16 +436,15 @@ async fn overview_on_empty_platform_is_valid() {
 
 #[tokio::test]
 async fn overview_returns_actual_data_for_dashboard() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
-    let with_data = register(&platform, "Petak Aktif").await;
-    let _empty = register(&platform, "Petak Kosong").await;
+    let platform = Arc::new(SqlitePlatform::open_in_memory().unwrap());
+    let with_data = register(&platform, "Petak Aktif");
+    let _empty = register(&platform, "Petak Kosong");
     for minutes_ago in [30, 5, 1] {
         platform
             .ingest_checked(sample(
                 with_data,
                 Utc::now() - Duration::minutes(minutes_ago),
             ))
-            .await
             .unwrap();
     }
     platform
@@ -516,17 +491,17 @@ async fn overview_returns_actual_data_for_dashboard() {
 
 #[tokio::test]
 async fn latest_skips_bad_readings_and_is_404_when_only_bad_exist() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
+    let platform = Arc::new(SqlitePlatform::open_in_memory().unwrap());
     let (with_good, only_bad) = (PlotId::new(), PlotId::new());
     let t = Utc::now() - Duration::hours(1);
-    platform.ingest_checked(sample(with_good, t)).await.unwrap();
+    platform.ingest_checked(sample(with_good, t)).unwrap();
     let mut bad = sample(with_good, t + Duration::minutes(5));
     bad.moisture_pct = 10.0;
     bad.quality = QualityFlag::Bad;
-    platform.ingest_checked(bad).await.unwrap();
+    platform.ingest_checked(bad).unwrap();
     let mut bad_only = sample(only_bad, t);
     bad_only.quality = QualityFlag::Bad;
-    platform.ingest_checked(bad_only).await.unwrap();
+    platform.ingest_checked(bad_only).unwrap();
     let addr = spawn(router(platform)).await;
 
     let (status, resp) = call(
@@ -553,10 +528,7 @@ async fn latest_skips_bad_readings_and_is_404_when_only_bad_exist() {
 
 #[tokio::test]
 async fn series_rejects_ranges_longer_than_366_days() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let plot = PlotId::new();
     let too_long = format!(
         "/api/v1/plots/{plot}/series?param=ph&from=2024-01-01T00:00:00Z&to=2026-01-01T00:00:00Z"
@@ -571,10 +543,7 @@ async fn series_rejects_ranges_longer_than_366_days() {
 
 #[tokio::test]
 async fn batch_over_the_limit_is_rejected() {
-    let addr = spawn(router(Arc::new(
-        OrmPlatform::open_in_memory().await.unwrap(),
-    )))
-    .await;
+    let addr = spawn(router(Arc::new(SqlitePlatform::open_in_memory().unwrap()))).await;
     let r = sample(PlotId::new(), Utc::now() - Duration::minutes(1));
 
     let too_many = serde_json::to_string(&vec![r.clone(); MAX_BATCH_READINGS + 1]).unwrap();
@@ -591,70 +560,4 @@ async fn batch_over_the_limit_is_rejected() {
     let v = json(&resp);
     assert_eq!(v["received"], MAX_BATCH_READINGS);
     assert_eq!(v["inserted"], 1);
-}
-
-struct StubAnalyzer;
-
-#[async_trait::async_trait]
-impl Analyzer for StubAnalyzer {
-    fn meta(&self) -> soil_contracts::PluginMeta {
-        soil_contracts::PluginMeta {
-            id: "test.stub".into(),
-            name: "Stub".into(),
-            version: "0.1.0".into(),
-            kind: soil_contracts::PluginKind::Analytics,
-            description: "stub analyzer untuk tes M3".into(),
-            requires_contracts_major: 0,
-        }
-    }
-
-    async fn analyze(
-        &self,
-        window: &soil_contracts::ReadingWindow,
-    ) -> soil_contracts::Result<AnalysisResult> {
-        Ok(AnalysisResult {
-            plot_id: window.plot_id,
-            window_from: window.from,
-            window_to: window.to,
-            risks: vec![],
-            anomalies: vec![],
-            trends: vec![],
-            sample_count: window.readings.len(),
-            provenance: Provenance {
-                source: "test.stub".into(),
-                version: "0.1.0".into(),
-                method: "stub".into(),
-                inputs: vec![],
-                generated_at: Utc::now(),
-            },
-        })
-    }
-}
-
-#[tokio::test]
-async fn analysis_endpoint_uses_attached_analyzer() {
-    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
-    let plot = register(&platform, "Petak Analisis").await;
-    platform
-        .ingest_checked(sample(plot, Utc::now() - Duration::minutes(5)))
-        .await
-        .unwrap();
-
-    // Tanpa analyzer -> 503
-    let addr_no_m4 = spawn(router(platform.clone())).await;
-    let path = format!("/api/v1/plots/{plot}/analysis?hours=24");
-    assert_eq!(call(addr_no_m4, "GET", &path, &[], "").await.0, 503);
-
-    // Dengan analyzer terpasang -> 200 dengan sample_count dari OrmPlatform
-    let addr_with_m4 = spawn(router_with_analyzer(
-        platform,
-        None,
-        Some(Arc::new(StubAnalyzer)),
-    ))
-    .await;
-    let (status, resp) = call(addr_with_m4, "GET", &path, &[], "").await;
-    assert_eq!(status, 200);
-    let v = json(&resp);
-    assert_eq!(v["sample_count"], 1);
-    assert_eq!(v["provenance"]["source"], "test.stub");
 }

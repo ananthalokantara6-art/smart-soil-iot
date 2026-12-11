@@ -6,7 +6,7 @@ use crate::alerts::{filter_and_dedupe, AlertFilter};
 use crate::devices::DeviceMeta;
 use crate::overview::{build_plot_overview, OverviewWindow, PlotOverview};
 use crate::plots::{NewPlot, PlotMeta};
-use crate::OrmPlatform;
+use crate::SqlitePlatform;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -15,8 +15,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use soil_contracts::{
-    Alert, AnalysisResult, Analyzer, ContractError, DeviceId, Parameter, PlotId, ReadingSource,
-    SoilReading,
+    Alert, ContractError, DeviceId, Parameter, PlotId, ReadingSource, SoilReading,
 };
 use std::sync::Arc;
 
@@ -36,31 +35,20 @@ const OVERVIEW_ALERT_LIMIT: usize = 200;
 
 #[derive(Clone)]
 struct AppState {
-    platform: Arc<OrmPlatform>,
+    platform: Arc<SqlitePlatform>,
     ingest_token: Option<String>,
-    analyzer: Option<Arc<dyn Analyzer>>,
 }
 
 /// Router tanpa autentikasi (untuk demo dan tes).
-pub fn router(platform: Arc<OrmPlatform>) -> Router {
-    router_with_analyzer(platform, None, None)
+pub fn router(platform: Arc<SqlitePlatform>) -> Router {
+    router_with_token(platform, None)
 }
 
 /// Router dengan token pengiriman data (dipakai M2 lewat HTTP).
-pub fn router_with_token(platform: Arc<OrmPlatform>, ingest_token: Option<String>) -> Router {
-    router_with_analyzer(platform, ingest_token, None)
-}
-
-/// Router lengkap dengan token M2 dan plugin analitik M4 (`Analyzer`).
-pub fn router_with_analyzer(
-    platform: Arc<OrmPlatform>,
-    ingest_token: Option<String>,
-    analyzer: Option<Arc<dyn Analyzer>>,
-) -> Router {
+pub fn router_with_token(platform: Arc<SqlitePlatform>, ingest_token: Option<String>) -> Router {
     let state = AppState {
         platform,
         ingest_token,
-        analyzer,
     };
     Router::new()
         .route("/", get(dashboard))
@@ -72,11 +60,9 @@ pub fn router_with_analyzer(
         .route("/api/v1/devices/{id}/latest", get(latest_device))
         .route("/api/v1/devices/{id}/series", get(series_device))
         .route("/api/v1/devices/{id}/health", get(health_device))
-        .route("/api/v1/devices/{id}/analysis", get(analysis_device))
         .route("/api/v1/plots/{id}/latest", get(latest))
         .route("/api/v1/plots/{id}/series", get(series))
         .route("/api/v1/plots/{id}/health", get(health))
-        .route("/api/v1/plots/{id}/analysis", get(analysis_plot))
         .route("/api/v1/alerts", get(alerts))
         .route("/api/v1/compare", get(compare))
         .route("/api/v1/compare/devices", get(compare_devices))
@@ -100,7 +86,6 @@ impl IntoResponse for ApiError {
             ContractError::Validation(_) => StatusCode::BAD_REQUEST,
             ContractError::NotFound(_) => StatusCode::NOT_FOUND,
             ContractError::Unauthorized => StatusCode::UNAUTHORIZED,
-            ContractError::Plugin(_) => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let body = serde_json::json!({ "error": self.0.to_string() });
@@ -139,7 +124,7 @@ async fn script_js() -> impl IntoResponse {
 }
 
 async fn list_plots(State(s): State<AppState>) -> ApiResult<Vec<PlotMeta>> {
-    Ok(Json(s.platform.list_plots().await?))
+    Ok(Json(s.platform.list_plots()?))
 }
 
 async fn create_plot(
@@ -149,30 +134,26 @@ async fn create_plot(
 ) -> Result<(StatusCode, Json<PlotMeta>), ApiError> {
     check_token(&s, &headers)?;
     let meta = PlotMeta::from_new(new)?;
-    s.platform.register_plot(meta.clone()).await?;
+    s.platform.register_plot(meta.clone())?;
     Ok((StatusCode::CREATED, Json(meta)))
 }
 
 async fn list_devices(State(s): State<AppState>) -> ApiResult<Vec<DeviceMeta>> {
-    Ok(Json(s.platform.list_devices().await?))
+    Ok(Json(s.platform.list_devices()?))
 }
 
 async fn latest_device(
     State(s): State<AppState>,
     Path(id): Path<DeviceId>,
 ) -> ApiResult<SoilReading> {
-    let reading = s
-        .platform
-        .latest_usable_for_device(&id)
-        .await?
-        .ok_or_else(|| {
-            ContractError::NotFound(format!("belum ada data layak pakai untuk perangkat {id}"))
-        })?;
+    let reading = s.platform.latest_usable_for_device(&id)?.ok_or_else(|| {
+        ContractError::NotFound(format!("belum ada data layak pakai untuk perangkat {id}"))
+    })?;
     Ok(Json(reading))
 }
 
 async fn latest(State(s): State<AppState>, Path(id): Path<PlotId>) -> ApiResult<SoilReading> {
-    let reading = s.platform.latest_usable(&id).await?.ok_or_else(|| {
+    let reading = s.platform.latest_usable(&id)?.ok_or_else(|| {
         ContractError::NotFound(format!("belum ada data layak pakai untuk petak {id}"))
     })?;
     Ok(Json(reading))
@@ -232,11 +213,12 @@ fn build_series(
     param: Parameter,
     interval: i64,
 ) -> (Vec<Bucket>, Option<Change>) {
-    let points: Vec<(DateTime<Utc>, f32)> = readings
-        .iter()
-        .filter(|r| r.is_usable())
-        .map(|r| (r.ts, r.value(param)))
-        .collect();
+    let mut points = Vec::new();
+    for r in readings {
+        if r.is_usable() {
+            points.push((r.ts, r.value(param)));
+        }
+    }
     let buckets = bucketize(&points, interval);
     let change = period_change(&buckets);
     (buckets, change)
@@ -269,10 +251,9 @@ async fn series_device(
     let (from, to, interval) = parse_series_range(&q)?;
     let device = s
         .platform
-        .device(&id)
-        .await?
+        .device(&id)?
         .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
-    let readings = s.platform.window_for_device(&id, from, to).await?;
+    let readings = s.platform.window_for_device(&id, from, to)?;
     let plot_id = readings.first().map(|r| r.plot_id).or(device.plot_id);
     let (buckets, change) = build_series(&readings, q.param, interval);
     Ok(Json(DeviceSeriesResponse {
@@ -338,20 +319,18 @@ async fn health_device(
 ) -> ApiResult<DeviceHealthResponse> {
     let device = s
         .platform
-        .device(&id)
-        .await?
+        .device(&id)?
         .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
     let now = Utc::now();
     let expected = q
         .expected_interval_secs
         .unwrap_or(DEFAULT_EXPECTED_SECS)
         .max(1);
-    let mut readings = s
-        .platform
-        .window_for_device(&id, now - Duration::hours(DEFAULT_RANGE_HOURS), now)
-        .await?;
+    let mut readings =
+        s.platform
+            .window_for_device(&id, now - Duration::hours(DEFAULT_RANGE_HOURS), now)?;
     if readings.is_empty() {
-        readings.extend(s.platform.latest_for_device(&id).await?);
+        readings.extend(s.platform.latest_for_device(&id)?);
     }
     Ok(Json(DeviceHealthResponse {
         device_id: id,
@@ -360,68 +339,8 @@ async fn health_device(
     }))
 }
 
-#[derive(Deserialize)]
-struct AnalysisQuery {
-    hours: Option<i64>,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
-}
-
-fn parse_analysis_range(q: &AnalysisQuery) -> Result<(DateTime<Utc>, DateTime<Utc>), ApiError> {
-    let to = q.to.unwrap_or_else(Utc::now);
-    let from = q
-        .from
-        .unwrap_or_else(|| to - Duration::hours(clamp_hours(q.hours)));
-    if from >= to {
-        return Err(bad_request("'from' harus lebih awal dari 'to'"));
-    }
-    if to - from > Duration::hours(MAX_RANGE_HOURS) {
-        return Err(bad_request("rentang waktu maksimal 366 hari"));
-    }
-    Ok((from, to))
-}
-
-async fn run_analysis(
-    state: &AppState,
-    plot_id: PlotId,
-    q: &AnalysisQuery,
-) -> ApiResult<AnalysisResult> {
-    let analyzer = state
-        .analyzer
-        .as_ref()
-        .ok_or_else(|| ContractError::Plugin("analyzer M4 belum terpasang".into()))?;
-    let (from, to) = parse_analysis_range(q)?;
-    let window = state.platform.window(&plot_id, from, to).await?;
-    let result = analyzer.analyze(&window).await?;
-    Ok(Json(result))
-}
-
-async fn analysis_plot(
-    State(s): State<AppState>,
-    Path(id): Path<PlotId>,
-    Query(q): Query<AnalysisQuery>,
-) -> ApiResult<AnalysisResult> {
-    run_analysis(&s, id, &q).await
-}
-
-async fn analysis_device(
-    State(s): State<AppState>,
-    Path(id): Path<DeviceId>,
-    Query(q): Query<AnalysisQuery>,
-) -> ApiResult<AnalysisResult> {
-    let device = s
-        .platform
-        .device(&id)
-        .await?
-        .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
-    let plot_id = device.plot_id.ok_or_else(|| {
-        ContractError::NotFound(format!("perangkat {id} belum terhubung ke petak"))
-    })?;
-    run_analysis(&s, plot_id, &q).await
-}
-
 async fn alerts(State(s): State<AppState>, Query(f): Query<AlertFilter>) -> ApiResult<Vec<Alert>> {
-    let all = s.platform.all_alerts().await?;
+    let all = s.platform.all_alerts()?;
     Ok(Json(filter_and_dedupe(&all, &f)))
 }
 
@@ -433,16 +352,17 @@ struct CompareQuery {
 }
 
 fn parse_plot_ids(raw: &str) -> Result<Vec<PlotId>, ApiError> {
-    let ids: Vec<PlotId> = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(|text| {
-            text.parse::<uuid::Uuid>()
-                .map(PlotId)
-                .map_err(|_| bad_request("id petak tidak valid"))
-        })
-        .collect::<Result<_, _>>()?;
+    let mut ids = Vec::new();
+    for part in raw.split(',') {
+        let text = part.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let uuid = text
+            .parse::<uuid::Uuid>()
+            .map_err(|_| bad_request("id petak tidak valid"))?;
+        ids.push(PlotId(uuid));
+    }
     if ids.is_empty() {
         return Err(bad_request("parameter 'plots' tidak boleh kosong"));
     }
@@ -489,37 +409,6 @@ struct DeviceParamSummary {
     latest: Option<f32>,
 }
 
-fn summarize_device_readings(
-    device: DeviceMeta,
-    readings: &[SoilReading],
-    parameter: Parameter,
-) -> DeviceParamSummary {
-    let values: Vec<f32> = readings
-        .iter()
-        .filter(|r| r.is_usable())
-        .map(|r| r.value(parameter))
-        .filter(|v| v.is_finite())
-        .collect();
-
-    let (min, max, sum) = values.iter().copied().fold(
-        (f32::INFINITY, f32::NEG_INFINITY, 0.0_f32),
-        |(lo, hi, acc), v| (lo.min(v), hi.max(v), acc + v),
-    );
-    let count = values.len();
-
-    DeviceParamSummary {
-        device_id: device.device_id,
-        device_name: device.name,
-        plot_id: device.plot_id,
-        parameter,
-        count,
-        mean: (count > 0).then(|| sum / count as f32),
-        min: (count > 0).then_some(min),
-        max: (count > 0).then_some(max),
-        latest: values.last().copied(),
-    }
-}
-
 async fn compare_devices(
     State(s): State<AppState>,
     Query(q): Query<CompareDevicesQuery>,
@@ -527,15 +416,42 @@ async fn compare_devices(
     let hours = clamp_hours(q.hours);
     let now = Utc::now();
     let from = now - Duration::hours(hours);
+    let mut summaries = Vec::new();
 
-    let devices = s.platform.list_devices().await?;
-    let mut summaries = Vec::with_capacity(devices.len());
-    for device in devices {
-        let readings = s
-            .platform
-            .window_for_device(&device.device_id, from, now)
-            .await?;
-        summaries.push(summarize_device_readings(device, &readings, q.param));
+    for device in s.platform.list_devices()? {
+        let readings = s.platform.window_for_device(&device.device_id, from, now)?;
+        let mut count = 0usize;
+        let mut sum = 0.0f32;
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut latest = None;
+
+        for r in &readings {
+            let v = r.value(q.param);
+            if r.is_usable() && v.is_finite() {
+                count += 1;
+                sum += v;
+                if v < min {
+                    min = v;
+                }
+                if v > max {
+                    max = v;
+                }
+                latest = Some(v);
+            }
+        }
+
+        summaries.push(DeviceParamSummary {
+            device_id: device.device_id,
+            device_name: device.name,
+            plot_id: device.plot_id,
+            parameter: q.param,
+            count,
+            mean: (count > 0).then(|| sum / count as f32),
+            min: (count > 0).then_some(min),
+            max: (count > 0).then_some(max),
+            latest,
+        });
     }
 
     Ok(Json(summaries))
@@ -576,7 +492,7 @@ async fn overview(
     };
 
     let mut plots = Vec::new();
-    for meta in s.platform.list_plots().await? {
+    for meta in s.platform.list_plots()? {
         let window = s.platform.window(&meta.plot_id, w.from, w.to).await?;
         let latest = s.platform.latest(&meta.plot_id).await?;
         plots.push(build_plot_overview(meta, &window.readings, latest, w));
@@ -586,10 +502,8 @@ async fn overview(
         dedupe_secs: Some(OVERVIEW_ALERT_COOLDOWN_SECS),
         ..AlertFilter::default()
     };
-    let alerts = filter_and_dedupe(&s.platform.all_alerts().await?, &filter)
-        .into_iter()
-        .take(OVERVIEW_ALERT_LIMIT)
-        .collect();
+    let mut alerts = filter_and_dedupe(&s.platform.all_alerts()?, &filter);
+    alerts.truncate(OVERVIEW_ALERT_LIMIT);
 
     Ok(Json(OverviewResponse {
         hours,
@@ -605,7 +519,14 @@ fn tokens_match(expected: &str, given: Option<&str>) -> bool {
         return false;
     };
     let (a, b) = (expected.as_bytes(), g.as_bytes());
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn check_token(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
@@ -631,7 +552,7 @@ async fn post_reading(
     Json(reading): Json<SoilReading>,
 ) -> Result<(StatusCode, Json<IngestResult>), ApiError> {
     check_token(&s, &headers)?;
-    let inserted = s.platform.ingest_checked(reading).await?;
+    let inserted = s.platform.ingest_checked(reading)?;
     let status = if inserted {
         StatusCode::ACCEPTED
     } else {
@@ -664,8 +585,9 @@ async fn post_batch(
         duplicates: 0,
         rejected: 0,
     };
+
     for reading in readings {
-        match s.platform.ingest_checked(reading).await {
+        match s.platform.ingest_checked(reading) {
             Ok(true) => result.inserted += 1,
             Ok(false) => result.duplicates += 1,
             Err(ContractError::Validation(_)) => result.rejected += 1,

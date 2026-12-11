@@ -12,6 +12,8 @@ fn t0() -> DateTime<Utc> {
 fn meta() -> PlotMeta {
     PlotMeta::from_new(NewPlot {
         name: "Petak Uji".into(),
+        latitude: None,
+        longitude: None,
         area_ha: None,
         plant: None,
     })

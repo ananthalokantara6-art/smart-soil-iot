@@ -9,7 +9,7 @@ use soil_server::App;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (device, owner, plot) = (DeviceId::new(), UserId::new(), PlotId::new());
-    let app = App::new(device, owner, plot).await?;
+    let app = App::new(device, owner, plot)?;
 
     let mut generator = FakeSensorGenerator::new(2026);
     let start = Utc::now() - Duration::minutes(30);
@@ -56,17 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "Peringatan        : {}",
-        app.platform.alerts_for(&plot).await?.len()
+        app.platform.alerts_for(&plot)?.len()
     );
-
-    let router = m3_platform::api::router_with_analyzer(
-        app.platform.clone(),
-        None,
-        app.registry.analyzers().into_iter().next(),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    println!("Dashboard web: http://127.0.0.1:3000");
-    axum::serve(listener, router).await?;
-
     Ok(())
 }
