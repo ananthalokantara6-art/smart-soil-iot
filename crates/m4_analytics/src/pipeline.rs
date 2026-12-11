@@ -8,11 +8,12 @@ use crate::error::{Result, SoilError};
 use crate::{ID, VERSION};
 
 /// Parameter tanah yang dianalisis dalam pipeline terpadu.
-const MONITORED_PARAMETERS: [Parameter; 4] = [
+const MONITORED_PARAMETERS: [Parameter; 5] = [
     Parameter::Moisture,
     Parameter::Ph,
     Parameter::Ec,
     Parameter::Temperature,
+    Parameter::Npk,
 ];
 
 /// Ukuran jendela perataan SMA untuk mereduksi jitter noise sensor.
@@ -36,6 +37,12 @@ fn smooth_series(series: &[(DateTime<Utc>, f32)]) -> Vec<(DateTime<Utc>, f32)> {
 }
 
 /// Jalankan pipeline analitik fungsional secara monadik tanpa mutasi variabel.
+///
+/// Parameter `window: &ReadingWindow` (dari `soil_contracts`) adalah wadah kumpulan
+/// data pembacaan sensor milik satu petak (`plot_id`) pada rentang waktu `from..to`.
+/// Pipeline mengekstrak deret tiap parameter lewat `window.series(param)`, menghaluskannya
+/// dengan SMA-3, lalu menghitung rata-rata, tren (`trends::evaluate_trend`), SQI,
+/// prakiraan 12 jam (`forecast::forecast_soil`), skor risiko, dan deteksi anomali.
 pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     let moisture = window.series(Parameter::Moisture);
     if moisture.is_empty() {
@@ -45,6 +52,9 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     let n = moisture.len() as f32;
     let confidence = Confidence::new(n / 30.0);
 
+    // Evaluasi setiap parameter terpantau (Moisture, Ph, Ec, Temperature) secara fungsional:
+    // parameter yang tidak punya data di-skip oleh `filter_map`, sisanya dihaluskan (SMA-3)
+    // lalu dihitung rata-rata dan tren per jamnya menjadi tuple `(Parameter, Option<f32>, Option<Trend>)`.
     let per_param: Vec<(Parameter, Option<f32>, Option<Trend>)> = MONITORED_PARAMETERS
         .iter()
         .filter_map(|&param| {
@@ -60,6 +70,11 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
         })
         .collect();
 
+    // Closure pencari rata-rata per parameter dari hasil `per_param`:
+    // - `find_map` mencari elemen pertama yang mengembalikan `Some`.
+    // - `(param == target).then_some(mean)` mengubah kecocokan bool menjadi `Option<Option<f32>>`.
+    // - `.flatten()` meratakan `Option<Option<f32>>` menjadi `Option<f32>` sehingga
+    //   pencarian langsung mengembalikan nilai rata-rata jika parameter ditemukan dan valid.
     let mean_for = |target: Parameter| -> Option<f32> {
         per_param
             .iter()
