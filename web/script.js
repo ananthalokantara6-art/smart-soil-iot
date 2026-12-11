@@ -6,11 +6,16 @@
   "use strict";
 
   const THEME_KEY = "soil-theme";
+  const LIVE_KEY = "soil-live";
+  const LIVE_INTERVAL_MS = 5000;
   let storedTheme = null;
+  let storedLive = true;
   try {
     storedTheme = window.localStorage.getItem(THEME_KEY);
+    const rawLive = window.localStorage.getItem(LIVE_KEY);
+    if (rawLive === "false") storedLive = false;
   } catch (_) {
-    /* localStorage bisa diblokir; tetap pakai tema terang */
+    /* localStorage bisa diblokir; tetap pakai tema terang & mode live aktif */
   }
   if (storedTheme !== "dark" && storedTheme !== "light") {
     storedTheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -18,88 +23,110 @@
   }
   document.documentElement.dataset.theme = storedTheme;
 
-  const PARAM = {
-    moisture: {
+  const PARAM = Object.freeze({
+    moisture: Object.freeze({
       label: "Kelembapan Tanah", short: "Kelembapan", unit: "%", dec: 1,
       field: "moisture_pct", color: "#16a34a",
       lowWarn: 55, lowBad: 40, highWarn: 80, highBad: 90,
-    },
-    temperature: {
+    }),
+    temperature: Object.freeze({
       label: "Suhu Tanah", short: "Suhu", unit: "\u00b0C", dec: 1,
       field: "temperature_c", color: "#e07b18",
       lowWarn: null, lowBad: null, highWarn: 31, highBad: 35,
-    },
-    npk: {
+    }),
+    npk: Object.freeze({
       label: "NPK Tanah", short: "NPK", unit: "%", dec: 1,
       field: "npk_pct", color: "#0d9488",
       lowWarn: 33.3, lowBad: null, highWarn: 66.6, highBad: null,
-    },
-    ph: {
+    }),
+    ph: Object.freeze({
       label: "pH Tanah", short: "pH", unit: "", dec: 2,
       field: "ph", color: "#7c5836",
       lowWarn: null, lowBad: null, highWarn: 5, highBad: 6,
-    },
-    ec: {
+    }),
+    ec: Object.freeze({
       label: "EC Tanah", short: "EC", unit: "mS/cm", dec: 2,
       field: "ec_ms_cm", color: "#2563eb",
       lowWarn: null, lowBad: null, highWarn: 1.5, highBad: 3,
-    },
-  };
-  const PARAM_KEYS = Object.keys(PARAM);
+    }),
+  });
+  const PARAM_KEYS = Object.freeze(Object.keys(PARAM));
 
   const MAX_RANGE_DAYS = 366;
   const MAX_RANGE_MS = MAX_RANGE_DAYS * 24 * 3600 * 1000;
   const DEFAULT_RANGE_HOURS = 24;
   const ALERT_RANGE_DAYS = 365;
 
-  /* Ambang indikator kualitas data pada halaman Status Device (persen). */
+  /* Ambang indikator kualitas data pada halaman Status Perangkat (persen). */
   const SUSPECT_LIMIT = 10;
   const UNUSABLE_LIMIT = 20;
 
-  const TABS = [
-    {
+  const RANGE_PRESETS = Object.freeze([
+    Object.freeze({ key: "6h", label: "6 Jam", hours: 6 }),
+    Object.freeze({ key: "24h", label: "24 Jam", hours: 24 }),
+    Object.freeze({ key: "7d", label: "7 Hari", hours: 7 * 24 }),
+    Object.freeze({ key: "30d", label: "30 Hari", hours: 30 * 24 }),
+    Object.freeze({ key: "custom", label: "Kustom", hours: null }),
+  ]);
+
+  const TAB_GROUPS = Object.freeze([
+    Object.freeze({ key: "monitor", label: "Pemantauan" }),
+    Object.freeze({ key: "analytics", label: "Analitik & Aksi" }),
+    Object.freeze({ key: "manage", label: "Manajemen" }),
+  ]);
+
+  const TABS = Object.freeze([
+    Object.freeze({
       key: "ringkasan",
+      group: "monitor",
       label: "Ringkasan",
       icon: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
-    },
-    {
+    }),
+    Object.freeze({
       key: "detail",
-      label: "Detail Device",
+      group: "monitor",
+      label: "Detail Perangkat",
       icon: "M12 3a9 9 0 1 0 9 9M12 8v5l3 2M21 3v6h-6",
-    },
-    {
+    }),
+    Object.freeze({
       key: "banding",
-      label: "Perbandingan Device",
+      group: "monitor",
+      label: "Perbandingan",
       icon: "M4 20V10M10 20V4M16 20v-6M22 20H2",
-    },
-    {
+    }),
+    Object.freeze({
+      key: "status",
+      group: "monitor",
+      label: "Status Sensor",
+      icon: "M3 12h4l3-8 4 16 3-8h4",
+    }),
+    Object.freeze({
+      key: "analisis",
+      group: "analytics",
+      label: "Analisis & Rekomendasi",
+      icon: "M3 3v18h18M7 15l4-4 3 3 5-6",
+    }),
+    Object.freeze({
       key: "peringatan",
+      group: "analytics",
       label: "Peringatan",
       icon: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
-    },
-    {
-      key: "status",
-      label: "Status Device",
-      icon: "M3 12h4l3-8 4 16 3-8h4",
-    },
-    {
-      key: "analisis",
-      label: "Analisis M4",
-      icon: "M3 3v18h18M7 15l4-4 3 3 5-6",
-    },
-    {
+    }),
+    Object.freeze({
       key: "perangkat_m2",
-      label: "Kontrol & Perangkat",
-      roles: ["Admin", "Operator"],
+      group: "manage",
+      label: "Kontrol Perangkat",
+      roles: Object.freeze(["Admin", "Operator"]),
       icon: "M12 6V4m0 16v-2m8-6h2M2 12h2m13.66 5.66l1.41 1.41M4.93 4.93l1.41 1.41m11.32 0l1.41-1.41M4.93 19.07l1.41-1.41M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
-    },
-    {
+    }),
+    Object.freeze({
       key: "pengguna_m2",
+      group: "manage",
       label: "Pengguna & Peran",
-      roles: ["Admin"],
+      roles: Object.freeze(["Admin"]),
       icon: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87",
-    },
-  ];
+    }),
+  ]);
 
   const DEV_COLORS = ["#2f7d4f", "#2563eb", "#0d9488", "#65a30d", "#7c3aed", "#b45309"];
 
@@ -219,11 +246,18 @@
     return secs + " detik";
   }
 
-  function axisLabel(iso, spanHours) {
+  function axisLabel(iso, spanHours, compact) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
     const hours = isNum(spanHours) ? spanHours : 24;
+    if (hours <= 24) {
+      return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    }
     if (hours <= 7 * 24) {
+      if (compact) {
+        return d.toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit" }) + " " +
+          d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+      }
       return d.toLocaleString("id-ID", {
         day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
       });
@@ -232,6 +266,63 @@
       return d.toLocaleDateString("id-ID", { day: "2-digit", month: "short" });
     }
     return d.toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "2-digit" });
+  }
+
+  function computePresetWindow(presetKey, nowMs) {
+    const found = RANGE_PRESETS.find(function (p) { return p.key === presetKey; });
+    if (!found || !isNum(found.hours)) return null;
+    const end = new Date(nowMs);
+    const start = new Date(nowMs - found.hours * 3600000);
+    return { from: start, to: end };
+  }
+
+  function formatPlantLabel(raw) {
+    if (!raw) return "\u2014";
+    return String(raw)
+      .replace(/[-_]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .map(function (w) { return w ? w.charAt(0).toUpperCase() + w.slice(1) : ""; })
+      .join(" ");
+  }
+
+  function localizeText(text) {
+    if (!text) return "";
+    return String(text).replace(/(\d+)\.(\d+)/g, "$1,$2");
+  }
+
+  function localizeAlertMessage(msg) {
+    if (!msg) return "";
+    return localizeText(String(msg).replace(/waterlogging/gi, "genangan air"));
+  }
+
+  function friendlyErrorMessage(status, fallback) {
+    if (status === 401) return "Sesi Anda telah berakhir. Silakan masuk kembali.";
+    if (status === 403) return "Anda tidak memiliki izin untuk mengakses data ini.";
+    if (status === 404) return "Data yang diminta tidak tersedia di server.";
+    if (status >= 500) return "Server sedang mengalami gangguan sementara. Silakan coba lagi.";
+    return fallback || "Tidak dapat memuat data dari server. Periksa koneksi lalu coba lagi.";
+  }
+
+  function healthReasonText(row) {
+    if (!row || !row.status) return "";
+    const status = row.status.key;
+    const valid = isNum(row.validPct) ? row.validPct : 0;
+    if (status === "no_data") return "Belum ada data masuk dalam 24 jam terakhir.";
+    if (status === "offline") {
+      const ago = row.health && row.health.last_seen ? timeAgo(row.health.last_seen) : "lama";
+      return "Skor turun karena perangkat offline sejak " + ago + "; " + valid + "% sampel 24 jam terakhir valid.";
+    }
+    if (status === "stale") {
+      return "Pengiriman data tertunda; " + valid + "% sampel 24 jam terakhir valid.";
+    }
+    if (row.dq && row.dq.cls === "bad") {
+      return "Koneksi aktif, namun proporsi data tidak layak pakai tinggi (" + row.unusablePct + "%).";
+    }
+    if (row.dq && row.dq.cls === "warn") {
+      return "Koneksi aktif, tetapi ada " + row.suspectPct + "% sampel mencurigakan yang perlu diperiksa.";
+    }
+    return "Koneksi stabil dengan " + valid + "% pembacaan valid dalam 24 jam terakhir.";
   }
 
   function shortId(id) {
@@ -365,8 +456,11 @@
       } catch (_) {
         /* balasan bukan JSON */
       }
-      const err = new Error((detail || "Permintaan gagal") + " \u2014 " + url + " (HTTP " + response.status + ")");
+      const userMessage = friendlyErrorMessage(response.status, detail);
+      const err = new Error(userMessage);
       err.status = response.status;
+      err.userMessage = userMessage;
+      err.technicalDetail = (detail ? detail + " \u2014 " : "") + url + " (HTTP " + response.status + ")";
       throw err;
     }
     return response.json();
@@ -406,6 +500,8 @@
       return {
         authToken: saved.token,
         authUser: saved.user,
+        demoAvailable: false,
+        loginNotice: "",
         loginUsername: "",
         loginPassword: "",
         loginBusy: false,
@@ -414,19 +510,20 @@
         m2Busy: false,
         m2Msg: "",
         m2MsgType: "ok",
+        confirmDialog: null,
         intervalDrafts: {},
         ownerDrafts: {},
         roleDrafts: {},
         regForm: {
-          device_id: "ESP32-GAMBUT-03",
-          nama: "Node Gambut Blok C",
-          tipe: "ESP32 + SIM7000E",
+          device_id: "",
+          nama: "",
+          tipe: "",
           initial_interval_sec: 20,
-          owner_username: "petani_budi",
-          plot_id: "PLOT-KALTENG-03",
-          plot_name: "Petak Gambut Blok C",
-          plant: "cabai",
-          area_ha: 1.4,
+          owner_username: "",
+          plot_id: "",
+          plot_name: "",
+          plant: "",
+          area_ha: 1.0,
         },
         newUserForm: { username: "", password: "", role: "Operator" },
         devices: [],
@@ -436,6 +533,8 @@
         healthByDevice: {},
         selectedDeviceId: "",
         selectedParam: "moisture",
+        rangePreset: "24h",
+        customRangeOpen: false,
         fromInput: toInputValue(rangeStart),
         toInput: toInputValue(now),
         maxDateTime: toInputValue(now),
@@ -447,7 +546,14 @@
         compareParam: "moisture",
         compareSeries: {},
         analysisData: null,
+        forecastData: null,
+        prescriptionData: null,
+        selectedHorizon: "all",
         analysisError: "",
+        analysisErrorDetail: "",
+        forecastError: "",
+        prescriptionError: "",
+        analysisLoading: false,
         anomalyParamFilter: "all",
         anomalySeverityFilter: "all",
         alertLevelFilter: "all",
@@ -460,11 +566,14 @@
         statusFilter: "all",
         problemOnly: false,
         error: "",
+        errorDetail: "",
         updatedAt: "",
+        liveEnabled: storedLive,
         theme: storedTheme,
         param: PARAM,
         metricKeys: PARAM_KEYS,
         tabs: TABS,
+        rangePresets: RANGE_PRESETS,
         SUSPECT_LIMIT: SUSPECT_LIMIT,
         UNUSABLE_LIMIT: UNUSABLE_LIMIT,
       };
@@ -528,6 +637,18 @@
         return this.tabs.filter(function (t) {
           return !t.roles || t.roles.indexOf(role) !== -1;
         });
+      },
+      groupedTabs: function () {
+        const visible = this.visibleTabs;
+        return TAB_GROUPS
+          .map(function (group) {
+            return {
+              key: group.key,
+              label: group.label,
+              items: visible.filter(function (item) { return item.group === group.key; }),
+            };
+          })
+          .filter(function (group) { return group.items.length > 0; });
       },
       activeTabLabel: function () {
         const key = this.tab;
@@ -629,8 +750,8 @@
           const status = statusMeta(health);
           let dq = { cls: "ok", text: "Data bersih" };
           if (health.status === "no_data") dq = { cls: "none", text: "Belum ada data" };
-          else if (unusablePct >= UNUSABLE_LIMIT) dq = { cls: "bad", text: "Unusable \u2014 tidak layak pakai" };
-          else if (suspectPct >= SUSPECT_LIMIT) dq = { cls: "warn", text: "Suspect \u2014 perlu dicek" };
+          else if (unusablePct >= UNUSABLE_LIMIT) dq = { cls: "bad", text: "Tidak layak pakai \u2014 perlu kalibrasi" };
+          else if (suspectPct >= SUSPECT_LIMIT) dq = { cls: "warn", text: "Mencurigakan \u2014 perlu dicek" };
           const problem = status.key === "offline" || status.key === "stale" ||
             dq.cls === "bad" || dq.cls === "warn" || (status.key !== "no_data" && pct < 40);
           return {
@@ -713,6 +834,12 @@
           return !problemOnly || row.problem;
         });
       },
+      prescriptionHasAction: function () {
+        return Boolean(
+          this.prescriptionData &&
+          (this.prescriptionData.irrigation || this.prescriptionData.amendment)
+        );
+      },
       analysisSummary: function () {
         const data = this.analysisData;
         const risks = data && Array.isArray(data.risks) ? data.risks : [];
@@ -721,9 +848,12 @@
         }, null);
         const peakPct = peak ? this.pct(peak.score) : 0;
         const peakMeta = peak ? this.riskLevelMeta(peak.level) : this.riskLevelMeta("low");
-        const peakLabel = peak && peakPct > 0
-          ? "Risiko utama: " + this.riskLabel(peak.kind)
-          : "Semua indikator dalam batas aman.";
+        let peakLabel = "Semua indikator risiko ekstrem dalam batas aman.";
+        if (peak && peakPct > 0) {
+          peakLabel = "Risiko utama: " + this.riskLabel(peak.kind);
+        } else if (this.prescriptionHasAction) {
+          peakLabel = "Risiko ekstrem rendah, namun penyesuaian budidaya disarankan di bawah.";
+        }
         const anomalyCount = data && Array.isArray(data.anomalies) ? data.anomalies.length : 0;
         const confidencePct = peak ? this.pct(peak.confidence) : 0;
         return {
@@ -733,6 +863,62 @@
           anomalyCount: anomalyCount,
           confidencePct: confidencePct,
         };
+      },
+      analysisExtras: function () {
+        const inputs = this.analysisData && this.analysisData.provenance &&
+          Array.isArray(this.analysisData.provenance.inputs)
+          ? this.analysisData.provenance.inputs : [];
+        const kv = {};
+        inputs.forEach(function (entry) {
+          const idx = String(entry).indexOf("=");
+          if (idx > 0) {
+            kv[entry.slice(0, idx).trim()] = entry.slice(idx + 1).trim();
+          }
+        });
+
+        let sqi = null;
+        if (kv.sqi_score != null) {
+          const num = parseFloat(kv.sqi_score);
+          if (Number.isFinite(num)) {
+            sqi = {
+              score: num,
+              scorePct: clampPct(num),
+              scoreText: formatNumber(num, 0),
+              category: kv.sqi_category || "",
+              meta: this.sqiMeta(kv.sqi_category),
+            };
+          }
+        }
+
+        let forecast12h = null;
+        const m12 = kv.forecast_12h_moisture_pct != null ? parseFloat(kv.forecast_12h_moisture_pct) : NaN;
+        const c12 = kv.forecast_12h_confidence != null ? parseFloat(kv.forecast_12h_confidence) : NaN;
+        let sqi12 = null;
+        if (kv.forecast_12h_sqi) {
+          const match = /^([0-9.]+)\s*(?:\(([^)]+)\))?/.exec(kv.forecast_12h_sqi);
+          if (match) {
+            const val = parseFloat(match[1]);
+            const cat = match[2] || "";
+            if (Number.isFinite(val)) {
+              sqi12 = { scoreText: formatNumber(val, 0), meta: this.sqiMeta(cat) };
+            }
+          }
+        }
+        if (Number.isFinite(m12) || sqi12) {
+          forecast12h = {
+            moisturePct: Number.isFinite(m12) ? m12 : null,
+            sqi: sqi12,
+            confidencePct: Number.isFinite(c12) ? this.pct(c12) : null,
+          };
+        }
+
+        return { sqi: sqi, forecast12h: forecast12h };
+      },
+      activeForecastHorizon: function () {
+        const list = this.forecastData && Array.isArray(this.forecastData.horizons)
+          ? this.forecastData.horizons : [];
+        if (this.selectedHorizon === "all") return null;
+        return list.find((h) => h.horizon_hours === this.selectedHorizon) || list[0] || null;
       },
       trendRows: function () {
         const data = this.analysisData;
@@ -810,18 +996,41 @@
 
     mounted: function () {
       this._onKeydown = (event) => {
-        if (event.key === "Escape" && this.sidebarOpen) this.sidebarOpen = false;
+        if (event.key === "Escape") {
+          if (this.confirmDialog) {
+            this.cancelConfirm();
+          } else if (this.sidebarOpen) {
+            this.sidebarOpen = false;
+          }
+        }
+      };
+      this._resizeTimer = null;
+      this._onResize = () => {
+        if (this._resizeTimer) clearTimeout(this._resizeTimer);
+        this._resizeTimer = setTimeout(() => {
+          if (this.tab === "detail" || this.tab === "banding") {
+            this.renderActiveChart();
+          }
+        }, 160);
+      };
+      this._liveTimer = null;
+      this._onVisibilityChange = () => {
+        if (!document.hidden && this.liveEnabled && this.authUser && this.authToken) {
+          this.liveTick();
+        }
       };
       document.addEventListener("keydown", this._onKeydown);
+      document.addEventListener("visibilitychange", this._onVisibilityChange);
+      window.addEventListener("resize", this._onResize);
+      this.syncLiveTimer();
       if (this.authToken && this.authUser) {
         this.loadAll();
       } else {
         fetch("/api/state")
           .then((res) => {
             if (res.status === 404) {
-              this.authToken = "demo";
-              this.authUser = { username: "Demo M3", role: "Viewer" };
-              this.loadAll();
+              this.demoAvailable = true;
+              this.enterDemoMode();
             }
           })
           .catch(() => {});
@@ -830,6 +1039,11 @@
 
     beforeUnmount: function () {
       document.removeEventListener("keydown", this._onKeydown);
+      document.removeEventListener("visibilitychange", this._onVisibilityChange);
+      window.removeEventListener("resize", this._onResize);
+      if (this._resizeTimer) clearTimeout(this._resizeTimer);
+      if (this._m2ToastTimer) clearTimeout(this._m2ToastTimer);
+      if (this._liveTimer) clearInterval(this._liveTimer);
       document.body.classList.remove("no-scroll");
       if (this._historyChart) this._historyChart.destroy();
       if (this._compareChart) this._compareChart.destroy();
@@ -842,17 +1056,74 @@
         this.pending = Math.max(0, this.pending - 1);
       },
       refresh: function () {
+        this.slidePresetWindowIfActive();
+        this.loadAll();
+      },
+      toggleLive: function () {
+        this.liveEnabled = !this.liveEnabled;
+        try {
+          window.localStorage.setItem(LIVE_KEY, String(this.liveEnabled));
+        } catch (_) {
+          /* abaikan jika localStorage diblokir */
+        }
+        this.syncLiveTimer();
+        if (this.liveEnabled && this.authUser && this.authToken) {
+          this.liveTick();
+        }
+      },
+      syncLiveTimer: function () {
+        if (this._liveTimer) {
+          clearInterval(this._liveTimer);
+          this._liveTimer = null;
+        }
+        if (this.liveEnabled) {
+          this._liveTimer = setInterval(() => this.liveTick(), LIVE_INTERVAL_MS);
+        }
+      },
+      slidePresetWindowIfActive: function () {
+        if (this.rangePreset === "custom") return;
+        const win = computePresetWindow(this.rangePreset, Date.now());
+        if (!win) return;
+        this.maxDateTime = toInputValue(win.to);
+        this.fromInput = toInputValue(win.from);
+        this.toInput = toInputValue(win.to);
+        this.rangeFrom = win.from.toISOString();
+        this.rangeTo = win.to.toISOString();
+      },
+      liveTick: function () {
+        if (!this.liveEnabled || document.hidden) return;
+        if (!this.authToken || !this.authUser) return;
+        if (this.pending > 0 || this.allPending > 0 || this.confirmDialog) return;
+        this.slidePresetWindowIfActive();
+        this.loadAll({ silent: true });
+      },
+      enterDemoMode: function () {
+        this.loginError = "";
+        this.loginNotice = "";
+        this.authToken = "demo";
+        this.authUser = { username: "Mode Demo", role: "Viewer" };
+        this.tab = "ringkasan";
         this.loadAll();
       },
       login: async function () {
         if (this.loginBusy) return;
         this.loginBusy = true;
         this.loginError = "";
+        this.loginNotice = "";
         try {
           const res = await postJson("/api/auth/login", {
             username: this.loginUsername,
             password: this.loginPassword,
           });
+          if (res.status === 404) {
+            this.demoAvailable = true;
+            this.loginError = "Layanan autentikasi akun tidak aktif pada server demo ini. Gunakan tombol Mode Demo di bawah untuk melanjutkan.";
+            return;
+          }
+          if (res.status >= 500) {
+            this.loginError = "Server autentikasi sedang mengalami gangguan. Coba lagi beberapa saat lagi.";
+            return;
+          }
           if (!res.ok || !res.body || !res.body.success || !res.body.token || !res.body.user) {
             this.loginError = (res.body && res.body.message) || "Username atau password salah.";
             return;
@@ -862,25 +1133,27 @@
           saveStoredSession(this.authToken, this.authUser);
           this.loginPassword = "";
           this.tab = "ringkasan";
-          this.m2Msg = "";
+          this.dismissM2Msg();
           await this.loadAll();
-        } catch (err) {
-          this.loginError = (err && err.message) || "Gagal terhubung ke server autentikasi.";
+        } catch (_) {
+          this.loginError = "Gagal terhubung ke server autentikasi. Periksa koneksi jaringan lalu coba lagi.";
         } finally {
           this.loginBusy = false;
         }
       },
-      logout: async function (silent) {
+      logout: async function (silent, notice) {
         const tok = this.authToken;
-        if (tok && !silent) {
+        if (tok && tok !== "demo" && !silent) {
           try {
             await postJson("/api/auth/logout", {}, tok);
           } catch (_) {
             /* abaikan error jaringan saat logout */
           }
         }
+        if (tok === "demo") this.demoAvailable = true;
         this.authToken = "";
         this.authUser = null;
+        this.confirmDialog = null;
         this.devices = [];
         this.overview = null;
         this.alerts = [];
@@ -889,8 +1162,38 @@
         this.m2State = { network_online: true, devices: [], offline_buffer: [], users: [] };
         this.loaded = false;
         this.error = "";
-        this.m2Msg = "";
+        this.errorDetail = "";
+        this.loginError = "";
+        this.loginNotice = notice || "";
+        this.dismissM2Msg();
         saveStoredSession("", null);
+      },
+      showM2Msg: function (msg, type) {
+        if (this._m2ToastTimer) clearTimeout(this._m2ToastTimer);
+        this.m2Msg = msg;
+        this.m2MsgType = type || "ok";
+        if (this.m2MsgType === "ok") {
+          this._m2ToastTimer = setTimeout(() => {
+            this.m2Msg = "";
+          }, 5000);
+        }
+      },
+      dismissM2Msg: function () {
+        if (this._m2ToastTimer) clearTimeout(this._m2ToastTimer);
+        this.m2Msg = "";
+      },
+      isSelfUser: function (u) {
+        return Boolean(this.authUser && u && u.username === this.authUser.username);
+      },
+      cancelConfirm: function () {
+        if (this.m2Busy) return;
+        this.confirmDialog = null;
+      },
+      executeConfirm: async function () {
+        if (!this.confirmDialog || typeof this.confirmDialog.onConfirm !== "function") return;
+        const fn = this.confirmDialog.onConfirm;
+        this.confirmDialog = null;
+        await fn();
       },
       syncM2Drafts: function (st) {
         const iDrafts = {};
@@ -909,21 +1212,19 @@
       },
       runM2Action: async function (url, payload) {
         this.m2Busy = true;
-        this.m2Msg = "";
+        this.dismissM2Msg();
         try {
           const res = await postJson(url, payload, this.authToken);
           if (res.status === 401) {
-            await this.logout(true);
+            await this.logout(true, "Sesi Anda telah berakhir. Silakan masuk kembali.");
             return false;
           }
-          const msg = (res.body && res.body.message) || (res.ok ? "Berhasil" : "Gagal");
-          this.m2Msg = msg;
-          this.m2MsgType = res.ok ? "ok" : "error";
+          const msg = (res.body && res.body.message) || (res.ok ? "Perubahan berhasil disimpan." : "Permintaan gagal diproses.");
+          this.showM2Msg(msg, res.ok ? "ok" : "error");
           if (res.ok) await this.loadAll();
           return res.ok;
-        } catch (err) {
-          this.m2Msg = (err && err.message) || "Terjadi kesalahan saat mengirim permintaan.";
-          this.m2MsgType = "error";
+        } catch (_) {
+          this.showM2Msg("Gagal menghubungi server. Periksa koneksi jaringan lalu coba lagi.", "error");
           return false;
         } finally {
           this.m2Busy = false;
@@ -940,24 +1241,33 @@
           new_owner_username: nextOwner,
         });
       },
-      removeDevice: function (dev) {
-        this.runM2Action("/api/devices/delete", { device_id: dev.id });
+      requestRemoveDevice: function (dev) {
+        this.confirmDialog = {
+          title: "Hapus Perangkat " + dev.nama + "?",
+          message: "Token perangkat " + dev.id + " akan dicabut, pemetaan petak dilepas, dan tindakan ini tidak dapat dibatalkan.",
+          confirmLabel: "Ya, Hapus Perangkat",
+          onConfirm: () => this.runM2Action("/api/devices/delete", { device_id: dev.id }),
+        };
       },
       registerDevice: function () {
         const f = this.regForm;
+        if (!String(f.device_id || "").trim() || !String(f.nama || "").trim()) {
+          this.showM2Msg("ID Perangkat dan Nama Perangkat wajib diisi.", "error");
+          return;
+        }
         this.runM2Action("/api/devices/register", {
-          device_id: f.device_id,
-          nama: f.nama,
-          tipe: f.tipe,
+          device_id: f.device_id.trim(),
+          nama: f.nama.trim(),
+          tipe: f.tipe.trim(),
           initial_interval_sec: Number(f.initial_interval_sec) || 20,
           owner_username: f.owner_username,
           plot_meta: {
-            plot_id: f.plot_id,
-            name: f.plot_name,
+            plot_id: f.plot_id.trim(),
+            name: f.plot_name.trim(),
             latitude: -2.21,
             longitude: 113.92,
             area_ha: Number(f.area_ha) || 1.0,
-            plant: f.plant,
+            plant: f.plant.trim(),
           },
         });
       },
@@ -973,19 +1283,53 @@
         }
       },
       changeUserRole: function (u) {
+        if (this.isSelfUser(u)) {
+          this.showM2Msg("Tidak dapat mengubah peran akun Anda sendiri yang sedang aktif.", "error");
+          return;
+        }
         this.runM2Action("/api/users/role", {
           username: u.username,
           new_role: this.roleDrafts[u.username] || u.role,
         });
       },
-      removeUser: function (u) {
-        this.runM2Action("/api/users/delete", { username: u.username });
+      requestRemoveUser: function (u) {
+        if (this.isSelfUser(u)) {
+          this.showM2Msg("Tidak dapat menghapus akun Anda sendiri yang sedang aktif.", "error");
+          return;
+        }
+        this.confirmDialog = {
+          title: "Hapus Pengguna " + u.username + "?",
+          message: "Akun dengan peran " + u.role + " ini akan dihapus permanen dan sesi aktifnya dihentikan.",
+          confirmLabel: "Ya, Hapus Pengguna",
+          onConfirm: () => this.runM2Action("/api/users/delete", { username: u.username }),
+        };
+      },
+      selectRangePreset: function (key) {
+        this.rangePreset = key;
+        if (key === "custom") {
+          this.customRangeOpen = true;
+          return;
+        }
+        this.customRangeOpen = false;
+        const found = RANGE_PRESETS.find(function (p) { return p.key === key; });
+        if (!found || !isNum(found.hours)) return;
+        const now = new Date();
+        const start = new Date(now.getTime() - found.hours * 3600000);
+        this.maxDateTime = toInputValue(now);
+        this.fromInput = toInputValue(start);
+        this.toInput = toInputValue(now);
+        this.rangeFrom = start.toISOString();
+        this.rangeTo = now.toISOString();
+        if (this.tab === "detail") this.loadDetail();
+        if (this.tab === "banding") this.loadCompare();
+        if (this.tab === "analisis") this.loadAnalysis();
       },
       applyRange: function () {
         if (this.rangeError) return;
         const from = parseInputDate(this.fromInput);
         const to = parseInputDate(this.toInput);
         if (!from || !to) return;
+        this.rangePreset = "custom";
         this.rangeFrom = from.toISOString();
         this.rangeTo = to.toISOString();
         if (this.tab === "detail") this.loadDetail();
@@ -998,6 +1342,7 @@
         this.selectedDeviceId = deviceId;
         this.tab = "detail";
         this.sidebarOpen = false;
+        this.dismissM2Msg();
         this.$nextTick(() => {
           this._openingDevice = false;
           this.loadDetail();
@@ -1007,6 +1352,7 @@
       setTab: function (key) {
         this.tab = key;
         this.sidebarOpen = false;
+        this.dismissM2Msg();
       },
       toggleTheme: function () {
         this.theme = this.theme === "dark" ? "light" : "dark";
@@ -1019,21 +1365,28 @@
         this.scheduleRender();
       },
 
-      loadAll: async function () {
+      loadAll: async function (opts) {
         if (!this.authToken || !this.authUser) return;
+        const silent = Boolean(opts && opts.silent);
         const token = ++this._loadToken;
         this.maxDateTime = toInputValue(new Date());
-        this.error = "";
-        this.allPending += 1;
-        this.startBusy();
+        if (!silent) {
+          this.error = "";
+          this.errorDetail = "";
+          this.allPending += 1;
+          this.startBusy();
+        }
         try {
           const alertsFrom = new Date(Date.now() - MAX_RANGE_DAYS * 24 * 3600 * 1000).toISOString();
           const tok = this.authToken;
+          const m2Promise = tok === "demo"
+            ? Promise.resolve(null)
+            : fetchJson("/api/state", true, tok);
           const results = await Promise.all([
             fetchJson("/api/v1/devices", false, tok),
             fetchJson("/api/v1/overview?hours=24", false, tok),
             fetchJson("/api/v1/alerts?from=" + encodeURIComponent(alertsFrom) + "&dedupe_secs=1800", false, tok),
-            fetchJson("/api/state", true, tok),
+            m2Promise,
           ]);
           if (token !== this._loadToken) return;
 
@@ -1047,28 +1400,37 @@
               this.authUser = results[3].current_user;
               saveStoredSession(this.authToken, this.authUser);
             }
-            this.syncM2Drafts(results[3]);
+            if (!silent) this.syncM2Drafts(results[3]);
           }
 
           const stillThere = devices.some((d) => d.device_id === this.selectedDeviceId);
           if (!stillThere) this.selectedDeviceId = devices.length ? devices[0].device_id : "";
           this.updatedAt = (this.overview && this.overview.generated_at) || new Date().toISOString();
+          if (silent) {
+            this.error = "";
+            this.errorDetail = "";
+          }
 
           await this.loadDeviceStats(token);
           if (token !== this._loadToken) return;
-          if (this.tab === "detail" && devices.length) await this.loadDetail();
-          if (this.tab === "banding" && devices.length) await this.loadCompare();
-          if (this.tab === "analisis" && devices.length) await this.loadAnalysis();
+          if (this.tab === "detail" && devices.length) await this.loadDetail({ silent: silent });
+          if (this.tab === "banding" && devices.length) await this.loadCompare({ silent: silent });
+          if (this.tab === "analisis" && devices.length) await this.loadAnalysis({ silent: silent });
         } catch (error) {
           if (error && error.status === 401) {
-            await this.logout(true);
+            await this.logout(true, "Sesi Anda telah berakhir. Silakan masuk kembali.");
             return;
           }
-          if (token === this._loadToken) this.error = error.message || "Terjadi kesalahan saat memuat data.";
+          if (token === this._loadToken && !silent) {
+            this.error = (error && (error.userMessage || error.message)) || "Terjadi kesalahan saat memuat data.";
+            this.errorDetail = (error && error.technicalDetail) || "";
+          }
         } finally {
-          this.allPending = Math.max(0, this.allPending - 1);
+          if (!silent) {
+            this.allPending = Math.max(0, this.allPending - 1);
+            this.endBusy();
+          }
           if (token === this._loadToken) this.loaded = true;
-          this.endBusy();
         }
       },
 
@@ -1096,7 +1458,8 @@
         this.healthByDevice = Object.fromEntries(healthEntries);
       },
 
-      loadDetail: async function () {
+      loadDetail: async function (opts) {
+        const silent = Boolean(opts && opts.silent);
         if (!this.selectedDeviceId || !this.authToken) {
           this.detailSeries = null;
           this.scheduleRender();
@@ -1108,9 +1471,11 @@
         const from = this.rangeFrom;
         const to = this.rangeTo;
 
-        this.detailSeries = null;
-        this.error = "";
-        this.startBusy();
+        if (!silent) {
+          this.detailSeries = null;
+          this.error = "";
+          this.startBusy();
+        }
         try {
           const series = await fetchJson(
             "/api/v1/devices/" + encodeURIComponent(deviceId) + "/series?param=" + param +
@@ -1121,17 +1486,19 @@
           if (token !== this._detailToken) return;
           this.detailSeries = series;
         } catch (error) {
-          if (token === this._detailToken) {
+          if (token === this._detailToken && !silent) {
             this.detailSeries = null;
-            this.error = error.message;
+            this.error = (error && (error.userMessage || error.message)) || "Gagal memuat riwayat data.";
+            this.errorDetail = (error && error.technicalDetail) || "";
           }
         } finally {
-          this.endBusy();
+          if (!silent) this.endBusy();
           if (token === this._detailToken) this.scheduleRender();
         }
       },
 
-      loadCompare: async function () {
+      loadCompare: async function (opts) {
+        const silent = Boolean(opts && opts.silent);
         if (!this.devices.length || !this.authToken) {
           this.compareSeries = {};
           return;
@@ -1143,9 +1510,11 @@
         const seriesQuery = "param=" + param + "&from=" + encodeURIComponent(from) +
           "&to=" + encodeURIComponent(to);
 
-        this.compareSeries = {};
-        this.error = "";
-        this.startBusy();
+        if (!silent) {
+          this.compareSeries = {};
+          this.error = "";
+          this.startBusy();
+        }
         try {
           const tok = this.authToken;
           const results = await Promise.all(this.devices.map(async (device) => {
@@ -1163,31 +1532,92 @@
           if (token !== this._compareToken) return;
           this.compareSeries = Object.fromEntries(results);
         } catch (error) {
-          if (token === this._compareToken) this.error = error.message;
+          if (token === this._compareToken && !silent) {
+            this.error = (error && (error.userMessage || error.message)) || "Gagal memuat data perbandingan.";
+            this.errorDetail = (error && error.technicalDetail) || "";
+          }
         } finally {
-          this.endBusy();
+          if (!silent) this.endBusy();
           if (token === this._compareToken) this.scheduleRender();
         }
       },
 
-      loadAnalysis: async function () {
+      loadAnalysis: async function (opts) {
+        const silent = Boolean(opts && opts.silent);
         if (!this.selectedDeviceId || !this.authToken) {
           this.analysisData = null;
+          this.forecastData = null;
+          this.prescriptionData = null;
           return;
         }
-        this.analysisError = "";
-        this.startBusy();
-        try {
-          const url = "/api/v1/devices/" + encodeURIComponent(this.selectedDeviceId) +
-            "/analysis?from=" + encodeURIComponent(this.rangeFrom) +
-            "&to=" + encodeURIComponent(this.rangeTo);
-          this.analysisData = await fetchJson(url, false, this.authToken);
-        } catch (error) {
-          this.analysisData = null;
-          this.analysisError = (error && error.message) || "Gagal memuat analisis Modul 4.";
-        } finally {
-          this.endBusy();
+        if (!silent) {
+          this.analysisError = "";
+          this.analysisErrorDetail = "";
+          this.forecastError = "";
+          this.prescriptionError = "";
+          this.analysisLoading = true;
+          this.startBusy();
         }
+        const qs = "?from=" + encodeURIComponent(this.rangeFrom) +
+          "&to=" + encodeURIComponent(this.rangeTo);
+        const base = "/api/v1/devices/" + encodeURIComponent(this.selectedDeviceId);
+        const tok = this.authToken;
+        try {
+          const settled = await Promise.allSettled([
+            fetchJson(base + "/analysis" + qs, false, tok),
+            fetchJson(base + "/forecast" + qs, true, tok),
+            fetchJson(base + "/prescription" + qs, true, tok),
+          ]);
+          if (settled[0].status === "rejected") {
+            throw settled[0].reason;
+          }
+          this.analysisData = settled[0].value;
+          if (settled[1].status === "fulfilled") {
+            this.forecastData = settled[1].value;
+            this.forecastError = "";
+          } else if (!silent) {
+            this.forecastData = null;
+            const fErr = settled[1].reason;
+            this.forecastError = (fErr && (fErr.userMessage || fErr.message)) || "Prakiraan sementara tidak tersedia.";
+          }
+          if (settled[2].status === "fulfilled") {
+            this.prescriptionData = settled[2].value;
+            this.prescriptionError = "";
+          } else if (!silent) {
+            this.prescriptionData = null;
+            const pErr = settled[2].reason;
+            this.prescriptionError = (pErr && (pErr.userMessage || pErr.message)) || "Rekomendasi sementara tidak tersedia.";
+          }
+        } catch (error) {
+          if (!silent) {
+            this.analysisData = null;
+            this.forecastData = null;
+            this.prescriptionData = null;
+            this.analysisError = (error && (error.userMessage || error.message)) || "Gagal memuat hasil analisis tanah.";
+            this.analysisErrorDetail = (error && error.technicalDetail) || "";
+          }
+        } finally {
+          if (!silent) {
+            this.analysisLoading = false;
+            this.endBusy();
+          }
+        }
+      },
+      sqiMeta: function (category) {
+        const key = String(category || "").toLowerCase();
+        const map = {
+          excellent: { cls: "ok", text: "Sangat Baik", color: "#16a34a" },
+          good: { cls: "ok", text: "Baik", color: "#0d9488" },
+          moderate: { cls: "warn", text: "Sedang", color: "#d97706" },
+          critical: { cls: "bad", text: "Kritis", color: "#dc2626" },
+        };
+        return map[key] || { cls: "info", text: category || "Info", color: "#2563eb" };
+      },
+      isNum: function (v) {
+        return isNum(v);
+      },
+      formatNumber: function (v, dec) {
+        return formatNumber(v, dec);
       },
       riskLabel: function (kind) {
         const labels = {
@@ -1262,7 +1692,19 @@
       plantName: function (device) {
         if (!device) return "\u2014";
         const plot = device.plot_id ? this.plotsById[device.plot_id] : null;
-        return device.plant || (plot && plot.plant) || "\u2014";
+        return formatPlantLabel(device.plant || (plot && plot.plant) || "");
+      },
+      formatPlantLabel: function (raw) {
+        return formatPlantLabel(raw);
+      },
+      localizeText: function (text) {
+        return localizeText(text);
+      },
+      localizeAlertMessage: function (msg) {
+        return localizeAlertMessage(msg);
+      },
+      healthReason: function (row) {
+        return healthReasonText(row);
       },
       formatDateTime: function (iso) {
         return formatDateTime(iso);
@@ -1282,12 +1724,16 @@
       alertLevelMeta: function (level) {
         return alertLevelMeta(level);
       },
+      alertFirstDeviceId: function (alert) {
+        const list = this.devicesForPlot(alert && alert.plot_id);
+        return list.length ? list[0].device_id : "";
+      },
       alertDeviceLabel: function (alert) {
         const names = this.devicesForPlot(alert.plot_id).map(function (device) { return device.name; });
-        return names.length ? names.join(", ") : "Tidak ada device terdaftar";
+        return names.length ? names.join(", ") : "Perangkat belum tertaut";
       },
-      axisLabel: function (iso) {
-        return axisLabel(iso, this.rangeInfo.hours);
+      axisLabel: function (iso, compact) {
+        return axisLabel(iso, this.rangeInfo.hours, compact);
       },
       deviceColor: function (deviceId) {
         const index = this.devices.findIndex(function (d) { return d.device_id === deviceId; });
@@ -1305,7 +1751,7 @@
       chartTheme: function () {
         return {
           grid: this.isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(24, 34, 27, 0.09)",
-          text: this.isDark ? "#a3b2a7" : "#69776d",
+          text: this.isDark ? "#a3b2a7" : "#4c5b51",
         };
       },
 
@@ -1320,14 +1766,15 @@
           ? this.detailSeries.buckets : [];
         if (!buckets.some(function (bucket) { return isNum(bucket.mean); })) return;
         if (!window.Chart) {
-          this.error = "Chart.js gagal dimuat dari CDN. Grafik tidak dapat ditampilkan.";
+          this.error = "Pustaka grafik gagal dimuat. Periksa koneksi jaringan lalu muat ulang halaman.";
           return;
         }
 
         const key = this.selectedParam;
         const cfg = PARAM[key];
         const theme = this.chartTheme();
-        const labels = buckets.map((bucket) => this.axisLabel(bucket.start));
+        const isCompact = (canvas.parentElement ? canvas.parentElement.clientWidth : window.innerWidth) < 520;
+        const labels = buckets.map((bucket) => this.axisLabel(bucket.start, isCompact));
         const values = buckets.map(function (bucket) { return isNum(bucket.mean) ? bucket.mean : null; });
 
         this._historyChart = new window.Chart(canvas.getContext("2d"), {
@@ -1351,11 +1798,16 @@
             responsive: true,
             maintainAspectRatio: false,
             animation: false,
+            layout: { padding: { left: 4, right: 8, top: 4, bottom: 4 } },
             interaction: { mode: "index", intersect: false },
             plugins: {
               legend: { display: false },
               tooltip: {
                 callbacks: {
+                  title: function (items) {
+                    const idx = items && items.length ? items[0].dataIndex : -1;
+                    return idx >= 0 && buckets[idx] ? formatDateTime(buckets[idx].start) : "";
+                  },
                   label: function (context) {
                     return cfg.label + ": " + formatValue(key, context.parsed.y);
                   },
@@ -1366,7 +1818,14 @@
               x: {
                 grid: { color: theme.grid, drawTicks: false },
                 border: { display: false },
-                ticks: { color: theme.text, maxTicksLimit: 6, maxRotation: 0, autoSkip: true },
+                ticks: {
+                  color: theme.text,
+                  maxTicksLimit: isCompact ? 4 : 6,
+                  autoSkip: true,
+                  autoSkipPadding: isCompact ? 18 : 14,
+                  maxRotation: 0,
+                  padding: 8,
+                },
               },
               y: {
                 beginAtZero: false,
@@ -1374,6 +1833,7 @@
                 border: { display: false },
                 ticks: {
                   color: theme.text,
+                  padding: 8,
                   callback: function (value) { return formatNumber(Number(value), cfg.dec); },
                 },
               },
@@ -1405,7 +1865,8 @@
         const key = this.compareParam;
         const cfg = PARAM[key];
         const theme = this.chartTheme();
-        const labels = times.map((iso) => this.axisLabel(iso));
+        const isCompact = (canvas.parentElement ? canvas.parentElement.clientWidth : window.innerWidth) < 520;
+        const labels = times.map((iso) => this.axisLabel(iso, isCompact));
         const datasets = devices.map((device) => {
           const series = this.compareSeries[device.device_id];
           const byStart = {};
@@ -1433,7 +1894,7 @@
           return dataset.data.some(function (value) { return isNum(value); });
         })) return;
         if (!window.Chart) {
-          this.error = "Chart.js gagal dimuat dari CDN. Grafik tidak dapat ditampilkan.";
+          this.error = "Pustaka grafik gagal dimuat. Periksa koneksi jaringan lalu muat ulang halaman.";
           return;
         }
 
@@ -1444,6 +1905,7 @@
             responsive: true,
             maintainAspectRatio: false,
             animation: false,
+            layout: { padding: { left: 4, right: 8, top: 4, bottom: 4 } },
             interaction: { mode: "index", intersect: false },
             plugins: {
               legend: {
@@ -1457,11 +1919,15 @@
                   boxWidth: 18,
                   boxHeight: 8,
                   padding: 14,
-                  font: { size: 11 },
+                  font: { size: 12 },
                 },
               },
               tooltip: {
                 callbacks: {
+                  title: function (items) {
+                    const idx = items && items.length ? items[0].dataIndex : -1;
+                    return idx >= 0 && times[idx] ? formatDateTime(times[idx]) : "";
+                  },
                   label: function (context) {
                     return context.dataset.label + ": " + formatValue(key, context.parsed.y);
                   },
@@ -1472,7 +1938,14 @@
               x: {
                 grid: { color: theme.grid, drawTicks: false },
                 border: { display: false },
-                ticks: { color: theme.text, maxTicksLimit: 7, maxRotation: 0, autoSkip: true },
+                ticks: {
+                  color: theme.text,
+                  maxTicksLimit: isCompact ? 4 : 7,
+                  autoSkip: true,
+                  autoSkipPadding: isCompact ? 18 : 14,
+                  maxRotation: 0,
+                  padding: 8,
+                },
               },
               y: {
                 beginAtZero: false,
@@ -1480,6 +1953,7 @@
                 border: { display: false },
                 ticks: {
                   color: theme.text,
+                  padding: 8,
                   callback: function (value) { return formatNumber(Number(value), cfg.dec); },
                 },
               },
