@@ -33,7 +33,7 @@ impl FromStr for Version {
                 return Err(invalid());
             }
             part.parse().map_err(|_| invalid())
-        };// !.fix
+        }; // !.fix
         let version = Version {
             major: next()?,
             minor: next()?,

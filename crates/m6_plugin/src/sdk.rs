@@ -144,7 +144,7 @@ fn guarded<T: Serialize>(body: impl FnOnce() -> Result<T>) -> *mut c_char {
         )
     });
     into_raw(text)
-}// !.Fix
+} // !.Fix
 
 fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     panic
@@ -169,17 +169,17 @@ pub fn ffi_describe(plugin: &dyn ExportedPlugin) -> *mut c_char {
             contracts_version: CONTRACTS_VERSION.to_string(),
         })
     })
-}// !.Fix 
+} // !.Fix
 
 /// Body of the generated `soil_plugin_init` symbol.
 pub fn ffi_init(plugin: &dyn ExportedPlugin) -> *mut c_char {
     guarded(|| plugin.init())
-}// !.Fix 
+} // !.Fix
 
 /// Body of the generated `soil_plugin_shutdown` symbol.
 pub fn ffi_shutdown(plugin: &dyn ExportedPlugin) -> *mut c_char {
     guarded(|| plugin.shutdown())
-}// !.Fix 
+} // !.Fix
 
 /// Body of the generated `soil_plugin_call` symbol.
 ///
@@ -197,7 +197,7 @@ pub unsafe fn ffi_call(
         let input = unsafe { read_str(input) }?;
         plugin.invoke(method, input)
     })
-}// !.Fix
+} // !.Fix
 
 /// Body of the generated `soil_plugin_free` symbol.
 ///
@@ -315,7 +315,7 @@ mod tests {
                 panic!("no readings");
             }
             Err(ContractError::Internal("unused".into()))
-        }// !.Fix
+        } // !.Fix
     }
 
     fn window() -> ReadingWindow {
@@ -332,7 +332,7 @@ mod tests {
         let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
         unsafe { ffi_free(ptr) };
         text
-    }// !.Fix
+    } // !.Fix
 
     #[test]
     fn describe_reports_meta_and_capability() {
