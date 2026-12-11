@@ -185,8 +185,10 @@ pub fn detect_waterlogging(window: &ReadingWindow, cfg: &WaterloggingConfig) -> 
 
 /// Mengevaluasi satu pasangan sampel bersebelahan `[(t0, p0), (t1, p1)]` untuk *acid shock*.
 fn acid_shock_from_pair(pair: &[(DateTime<Utc>, f32)], cfg: &AcidShockConfig) -> Option<Anomaly> {
-    let (t0, p0) = pair[0];
-    let (t1, p1) = pair[1];
+    let (t0, p0, t1, p1) = match pair {
+        &[(t0, p0), (t1, p1)] => (t0, p0, t1, p1),
+        _ => return None,
+    };
     let drop = p0 - p1;
     if drop < cfg.min_drop || t1 - t0 > cfg.max_interval {
         return None;
@@ -218,6 +220,43 @@ pub fn detect_acid_shock(window: &ReadingWindow, cfg: &AcidShockConfig) -> Vec<A
     series
         .windows(2)
         .filter_map(|pair| acid_shock_from_pair(pair, cfg))
+        .collect()
+}
+
+/// Mengevaluasi satu pasangan sampel bersebelahan `[(t0, p0), (t1, p1)]` untuk lonjakan pH naik mendadak
+/// (mis. *over-liming* pada lahan gambut).
+fn alkaline_shock_from_pair(
+    pair: &[(DateTime<Utc>, f32)],
+    cfg: &AcidShockConfig,
+) -> Option<Anomaly> {
+    let (t0, p0, t1, p1) = match pair {
+        &[(t0, p0), (t1, p1)] => (t0, p0, t1, p1),
+        _ => return None,
+    };
+    let rise = p1 - p0;
+    if rise < cfg.min_drop || t1 - t0 > cfg.max_interval {
+        return None;
+    }
+
+    let severity = if rise >= cfg.min_drop * 2.0 {
+        RiskLevel::Critical
+    } else {
+        RiskLevel::High
+    };
+    Some(Anomaly {
+        ts: t1,
+        parameter: Parameter::Ph,
+        description: format!("Alkaline shock: pH naik {rise:.2} (dari {p0:.2} ke {p1:.2})"),
+        severity,
+    })
+}
+
+/// Lonjakan kenaikan pH mendadak (mis. *over-liming*): pH naik tajam antar dua sampel berdekatan.
+pub fn detect_alkaline_shock(window: &ReadingWindow, cfg: &AcidShockConfig) -> Vec<Anomaly> {
+    let series = series_of(window, Parameter::Ph);
+    series
+        .windows(2)
+        .filter_map(|pair| alkaline_shock_from_pair(pair, cfg))
         .collect()
 }
 
@@ -259,13 +298,15 @@ pub fn detect_salinity_stress(window: &ReadingWindow, cfg: &SalinityConfig) -> V
 /// Deteksi semua anomali pada satu `ReadingWindow` (wadah kumpulan bacaan sensor milik
 /// satu petak pada rentang waktu `from..to`, dipanggil oleh `pipeline::process_soil_pipeline`).
 ///
-/// Hasil dari tiga detektor digabung lalu diurutkan menurut waktu dengan `sort_by_key`
+/// Hasil dari empat detektor digabung lalu diurutkan menurut waktu dengan `sort_by_key`
 /// (*stable sort*, sehingga urutan antar-detektor tetap terjaga bila timestamp identik
 /// tanpa perlu alokasi `BTreeMap`).
 pub fn detect_anomalies(window: &ReadingWindow) -> Vec<Anomaly> {
+    let ph_cfg = AcidShockConfig::default();
     let mut anomalies: Vec<Anomaly> = detect_waterlogging(window, &WaterloggingConfig::default())
         .into_iter()
-        .chain(detect_acid_shock(window, &AcidShockConfig::default()))
+        .chain(detect_acid_shock(window, &ph_cfg))
+        .chain(detect_alkaline_shock(window, &ph_cfg))
         .chain(detect_salinity_stress(window, &SalinityConfig::default()))
         .collect();
     anomalies.sort_by_key(|a| a.ts);

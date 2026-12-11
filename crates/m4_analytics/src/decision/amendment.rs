@@ -75,6 +75,12 @@ impl AmendmentConfig {
         }
     }
 
+    /// Profil bawaan lahan gambut (`pH 3.5–5.5`, target tengah `4.5`),
+    /// selaras dengan `RiskConfig` dan `SqiConfig` (Agus & Subiksa, 2008).
+    pub fn peatland() -> Self {
+        Self::for_texture(SoilTexture::Loamy, 3.5, 5.5)
+    }
+
     /// Titik pH sasaran = tengah rentang optimal.
     pub fn target_ph(&self) -> f32 {
         (self.min_ph + self.max_ph) / 2.0

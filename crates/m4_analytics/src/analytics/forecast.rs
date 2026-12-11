@@ -11,7 +11,7 @@ use soil_contracts::{Confidence, Parameter, ReadingWindow, RiskKind, RiskScore, 
 
 use crate::analytics::anomaly::{self, RiskConfig, RiskInputs};
 use crate::analytics::sqi::{self, SoilQualityIndex, SqiConfig};
-use crate::analytics::{statistics, trends};
+use crate::analytics::{quality_weighted_confidence, statistics, trends};
 use crate::error::{Result, SoilError};
 
 /// Horizon prakiraan bawaan (dalam jam): +3j, +6j, +12j, dan +24j ke depan.
@@ -450,13 +450,8 @@ fn build_horizon_status(
         .zip(pred_ph)
         .zip(pred_ec)
         .and_then(|((m, ph), ec)| {
-            sqi::calculate_sqi_with(
-                f64::from(m),
-                f64::from(ph),
-                f64::from(ec),
-                &cfg.sqi_config,
-            )
-            .ok()
+            sqi::calculate_sqi_with(f64::from(m), f64::from(ph), f64::from(ec), &cfg.sqi_config)
+                .ok()
         });
 
     let predicted_risks = pred_moisture
@@ -511,7 +506,7 @@ pub fn forecast_soil_with(
         .last()
         .map(|(ts, _)| *ts)
         .unwrap_or(window.to);
-    let base_confidence = Confidence::new(sample_count as f32 / 30.0);
+    let base_confidence = quality_weighted_confidence(window);
 
     let summaries: Vec<ParameterSummary> = FORECAST_PARAMETERS
         .iter()
@@ -535,7 +530,13 @@ pub fn forecast_soil_with(
     let horizons: Vec<HorizonSoilStatus> = horizons_hours
         .iter()
         .map(|&horizon_hours| {
-            build_horizon_status(&summaries, horizon_hours, reference_ts, base_confidence, cfg)
+            build_horizon_status(
+                &summaries,
+                horizon_hours,
+                reference_ts,
+                base_confidence,
+                cfg,
+            )
         })
         .collect();
 

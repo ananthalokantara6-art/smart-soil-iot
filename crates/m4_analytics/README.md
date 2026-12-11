@@ -11,7 +11,7 @@ Seluruh logika analitik dibangun dengan pendekatan **komputasi fungsional murni*
 1. **Klasifikasi Kondisi Tanah (*Soil-Condition Classification*)**
    - **Indeks Kualitas Tanah (SQI, `src/analytics/sqi.rs`)**: menghitung sub-skor kelembapan, pH, dan EC (`0–100`) serta skor komposit berbobot ke dalam 4 kelas mutu (`Excellent`, `Good`, `Moderate`, `Critical`).
    - **Evaluasi Skor Risiko (`src/analytics/anomaly.rs`)**: normalisasi risiko `Waterlogging`, `Dryness`, `PhShift`, dan `EcAnomaly` (`0.0–1.0`) beserta kategori tingkat keparahan (`Low`, `Medium`, `High`, `Critical`).
-   - **Deteksi Anomali Agroekologi (`src/analytics/anomaly.rs`)**: deteksi genangan berkepanjangan (*waterlogging*), penurunan pH mendadak (*acid shock*), dan stres salinitas berturut-turut (*salinity stress*).
+   - **Deteksi Anomali Agroekologi (`src/analytics/anomaly.rs`)**: deteksi genangan berkepanjangan (*waterlogging*), perubahan pH mendadak (turun *acid shock* & naik *alkaline shock*), dan stres salinitas berturut-turut (*salinity stress*).
 
 2. **Analisis & Prediksi Tren + Prakiraan Masa Depan (*Trend Prediction & Multi-Horizon Forecasting*)**
    - **Statistik & Pemulusan (`src/analytics/statistics.rs`)**: *mean*, *variance*, *standard deviation*, *Simple Moving Average* (SMA), dan *Exponential Moving Average* (EMA).
@@ -25,18 +25,18 @@ Seluruh logika analitik dibangun dengan pendekatan **komputasi fungsional murni*
 
 ---
 
-## Integrasi & Sinkronisasi dengan Modul 5
+## Integrasi & Sinkronisasi Lintas Modul (M3, M5, & Orchestrator)
 
-Crate `m4_analytics` perlu disinkronkan dengan **Modul 5** (*Notification / Actuation / Dashboard Consumer*) pada kontrak data berikut:
+Sesuai spesifikasi `pbl-fp-2026` dan `docs/architecture.md`, `m4_analytics` berinteraksi melalui `soil_contracts` dengan **Modul 3** (*Soil Data Platform & Web Dashboard*), **Modul 5** (*Plant-Specific Expert System*, `RuleEvaluator`), dan **Orchestrator** (`apps/soil_server` / aktuasi) pada kontrak data berikut:
 
-| Kontrak Data | Asal | Peran & Kebutuhan Sinkronisasi dengan Modul 5 |
+| Kontrak Data | Asal | Peran & Kebutuhan Sinkronisasi |
 |---|---|---|
-| `ReadingWindow` | `soil_contracts` | Masukan utama untuk `ThresholdAnalyzer::analyze`, `decision::prescribe`, dan `analytics::forecast::forecast_soil`. Modul 5 / *host* harus memastikan `plot_id`, rentang `from..to`, dan deret parameter (`Moisture`, `Ph`, `Ec`, `Temperature`) terisi dalam satuan baku (`%`, pH `0–14`, `mS/cm`, `°C`). |
-| `AnalysisResult` | `soil_contracts` | Keluaran utama trait `Analyzer::analyze` (berisi `risks`, `anomalies`, `trends`, `sample_count`, dan `provenance.inputs` yang memuat ringkasan rata-rata, SQI, serta prakiraan 12 jam). Dipakai Modul 5 untuk peringatan dini dan tampilan analitik. |
-| `Prescription` | `m4_analytics::decision` | Keluaran `decision::prescribe(&window, &DecisionConfig)` berisi `Option<IrrigationRecommendation>` (volume `L/m²` & durasi menit), `Option<AmendmentAction>` (dosis kapur/belerang `g/m²`), serta `confidence` & `provenance` deterministik. Perlu disepakati apakah diekspos ke `soil_contracts` bila Modul 5 mengonsumsi langsung untuk aktuator. |
-| `SoilForecastReport` | `m4_analytics::analytics::forecast` | Keluaran `forecast_soil` / `forecast_soil_with` berisi prakiraan per horizon (`+3j/+6j/+12j/+24j`) dan `threshold_etas` (perkiraan jam menuju ambang kering/genangan). Perlu sinkronisasi skema serialisasi bila Modul 5 menampilkan kartu prakiraan multi-horizon. |
+| `ReadingWindow` | `soil_contracts` | Masukan utama untuk `ThresholdAnalyzer::analyze`, `decision::prescribe`, dan `analytics::forecast::forecast_soil`. M3 / *host* memastikan `plot_id`, rentang `from..to`, dan deret parameter (`Moisture`, `Ph`, `Ec`, `Temperature`, `Npk`) terisi dalam satuan baku (`%`, pH `0–14`, `mS/cm`, `°C`, `%`). |
+| `AnalysisResult` | `soil_contracts` | Keluaran utama trait `Analyzer::analyze` (berisi `risks`, `anomalies`, `trends`, `sample_count`, dan `provenance.inputs` yang memuat ringkasan rata-rata, SQI, serta prakiraan 12 jam). Dipakai **Modul 5** untuk evaluasi aturan pakar spesifik tanaman dan **Modul 3** untuk tampilan analitik & peringatan dini. |
+| `Prescription` | `m4_analytics::decision` | Keluaran `decision::prescribe(&window, &DecisionConfig)` berisi `Option<IrrigationRecommendation>` (volume `L/m²` & durasi menit), `Option<AmendmentAction>` (dosis kapur/belerang `g/m²`), serta `confidence` & `provenance` deterministik. Perlu disepakati apakah diekspos ke `soil_contracts` bila **Orchestrator** / **Modul 5** ingin mengonsumsinya langsung. |
+| `SoilForecastReport` | `m4_analytics::analytics::forecast` | Keluaran `forecast_soil` / `forecast_soil_with` berisi prakiraan per horizon (`+3j/+6j/+12j/+24j`) dan `threshold_etas` (perkiraan jam menuju ambang kering/genangan). Perlu sinkronisasi skema serialisasi bila **Modul 3** menampilkan kartu prakiraan multi-horizon di dashboard. |
 
-> **Catatan Konfigurasi Tanah:** `RiskConfig`, `SqiConfig`, dan `ForecastConfig` menggunakan baseline **lahan gambut** (`pH 3.5–5.5`, kelembapan ideal `45–75%`), sedangkan `AmendmentConfig::default()` menggunakan contoh **tanah mineral lempung** (`pH 6.0–6.8`). Modul 5 / pemanggil dapat menyesuaikan profil lahan per petak lewat `DecisionConfig`, `SqiConfig`, `RiskConfig`, dan `ForecastConfig`.
+> **Catatan Konfigurasi Tanah:** `RiskConfig`, `SqiConfig`, dan `ForecastConfig` menggunakan baseline **lahan gambut** (`pH 3.5–5.5`, kelembapan ideal `45–75%`), sedangkan `AmendmentConfig::default()` mempertahankan contoh **tanah mineral lempung** (`pH 6.0–6.8`). Untuk profil ameliorasi lahan gambut yang selaras, gunakan `AmendmentConfig::peatland()` (`pH 3.5–5.5`) atau `AmendmentConfig::for_texture(...)`.
 
 ---
 

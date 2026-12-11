@@ -5,7 +5,7 @@ pub mod irrigation;
 
 use soil_contracts::{Confidence, Parameter, Provenance, ReadingWindow};
 
-use crate::analytics::statistics;
+use crate::analytics::{quality_weighted_confidence, statistics};
 use crate::error::{Result, SoilError};
 use crate::{ID, VERSION};
 
@@ -32,7 +32,7 @@ pub struct Prescription {
     pub mean_ph: f32,
     pub irrigation: Option<IrrigationRecommendation>,
     pub amendment: Option<AmendmentAction>,
-    /// Tingkat kepercayaan rekomendasi berdasarkan kecukupan jumlah sampel (`min(n / 30, 1.0)`).
+    /// Tingkat kepercayaan rekomendasi berbobot kualitas sampel (`Good = 1.0`, `Suspect = 0.5`).
     pub confidence: Confidence,
     /// Jejak asal-usul keputusan DSS (sumber, versi, metode, dan ringkasan parameter masukan).
     pub provenance: Provenance,
@@ -61,7 +61,7 @@ pub fn prescribe(window: &ReadingWindow, cfg: &DecisionConfig) -> Result<Prescri
     let mean_ph = statistics::mean(&ph).ok_or(SoilError::EmptyDataset)? as f32;
 
     let sample_count = moisture_series.len();
-    let confidence = Confidence::new(sample_count as f32 / 30.0);
+    let confidence = quality_weighted_confidence(window);
     let provenance = Provenance {
         source: ID.into(),
         version: VERSION.into(),
