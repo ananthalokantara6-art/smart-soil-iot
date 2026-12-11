@@ -13,3 +13,4 @@ m5_expert = { workspace = true }
 m6_plugin = { workspace = true }
 chrono = { workspace = true }
 tokio = { workspace = true }
+axum = { workspace = true }
