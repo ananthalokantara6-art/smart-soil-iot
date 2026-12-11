@@ -1,8 +1,0 @@
-id = "m5.basic_rules"
-name = "Basic plant rules"
-version = "0.1.0"
-kind = "expert_rules"
-description = "M5 expert rules loaded as a dynamic plugin"
-requires_contracts_major = 0
-library = "rules_basic"
-source = "."
