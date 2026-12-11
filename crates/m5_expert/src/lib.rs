@@ -18,7 +18,6 @@ pub const VERSION: &str = "0.1.0";
 #[derive(Debug, Clone, Default)]
 pub struct BasicRuleEvaluator;
 
-
 pub fn plant_slug(name: &str) -> String {
     let mut slug = String::new();
     let mut pending_dash = false;
@@ -91,7 +90,7 @@ impl RuleEvaluator for BasicRuleEvaluator {
             requires_contracts_major: 0,
         }
     }
-//async
+    //async
     async fn evaluate(
         &self,
         plant: &PlantId,
@@ -100,7 +99,7 @@ impl RuleEvaluator for BasicRuleEvaluator {
     ) -> Result<Recommendation> {
         let wet = level_of(analysis, RiskKind::Waterlogging);
         let dry = level_of(analysis, RiskKind::Dryness);
-//hapus mud
+        //hapus mud
         let mut explanation = vec![format!(
             "Tanaman {plant}, fase {stage:?}; risiko waterlogging={wet:?}, kekeringan={dry:?}."
         )];

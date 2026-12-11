@@ -120,7 +120,7 @@ impl RuleEvaluator for KnowledgeBaseRuleEvaluator {
             requires_contracts_major: 0,
         }
     }
-//
+    //
     async fn evaluate(
         &self,
         plant: &PlantId,

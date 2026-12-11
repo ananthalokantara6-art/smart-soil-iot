@@ -11,7 +11,7 @@ use soil_contracts::{
     GrowthStage, PlantCatalog, PlantId, PlantProfile, PlotId, Priority, RiskKind, RiskLevel,
     RuleCondition, RuleRepository, TreatmentRule, UserId,
 };
-//async dan koneksi dan database 
+//async dan koneksi dan database
 async fn seed(catalog: &InMemoryPlantCatalog, rules: &InMemoryRuleRepository) {
     let nanas = PlantId::new("nanas");
     let padi = PlantId::new("padi-gambut");
