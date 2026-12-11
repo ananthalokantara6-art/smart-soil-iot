@@ -13,11 +13,15 @@ use m4_analytics::analytics::forecast::{forecast_soil, SoilForecastReport};
 use m4_analytics::analytics::sqi::SqiCategory;
 use m4_analytics::decision::{prescribe, AmendmentAction, DecisionConfig, Prescription};
 use m4_analytics::ThresholdAnalyzer;
+use m5_expert::catalog::InMemoryPlantCatalog;
+use m5_expert::knowledge_base::{InMemoryRuleRepository, KnowledgeBaseRuleEvaluator};
 use serde::{Deserialize, Serialize};
 use soil_contracts::mock::FakeSensorGenerator;
 use soil_contracts::{
-    Alert, AlertLevel, AlertSink, DeviceId, Parameter, PlotId, Provenance, QualityFlag,
-    ReadingSource, RiskKind, RiskScore, TrendDirection,
+    Alert, AlertLevel, AlertSink, Analyzer, DeviceId, GrowthStage, Parameter, PlantCatalog,
+    PlantId, PlantProfile, PlotId, Priority, Provenance, QualityFlag, ReadingSource,
+    Recommendation, RiskKind, RiskLevel, RiskScore, RuleCondition, RuleEvaluator, RuleRepository,
+    TreatmentRule, TrendDirection, UserId,
 };
 use std::sync::Arc;
 
@@ -207,6 +211,257 @@ fn prescription_to_dto(p: Prescription) -> PrescriptionDto {
             generated_at: Utc::now(),
         },
     }
+}
+
+fn plant_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+#[derive(Clone)]
+struct ExpertRecoState {
+    platform: Arc<OrmPlatform>,
+    catalog: Arc<InMemoryPlantCatalog>,
+    rules: Arc<InMemoryRuleRepository>,
+}
+
+#[derive(Deserialize)]
+struct RecoQuery {
+    stage: Option<GrowthStage>,
+    hours: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct PlotRecoDto {
+    plot_id: PlotId,
+    plot_name: String,
+    area_ha: Option<f64>,
+    plant_id: Option<String>,
+    plant_name: Option<String>,
+    stage: GrowthStage,
+    sample_count: usize,
+    risks: Vec<RiskScore>,
+    recommendation: Option<Recommendation>,
+    message: Option<String>,
+}
+
+async fn expert_recommendations(
+    State(st): State<ExpertRecoState>,
+    Query(q): Query<RecoQuery>,
+) -> Result<Json<Vec<PlotRecoDto>>, StatusCode> {
+    let stage = q.stage.unwrap_or(GrowthStage::Vegetative);
+    let hours = q.hours.unwrap_or(24).clamp(1, 24 * 366);
+    let to = Utc::now();
+    let from = to - Duration::hours(hours);
+
+    let plots = st
+        .platform
+        .list_plots()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let catalog_plants = st
+        .catalog
+        .list_plants()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let analyzer = ThresholdAnalyzer;
+    let evaluator = KnowledgeBaseRuleEvaluator::new(st.rules.clone());
+
+    let mut out = Vec::with_capacity(plots.len());
+    for plot in plots {
+        let mut resolved_plant_id = plot
+            .plant
+            .as_deref()
+            .map(plant_slug)
+            .filter(|s| !s.is_empty());
+
+        if resolved_plant_id.is_none() {
+            for p in &catalog_plants {
+                if let Ok(assigned) = st.catalog.plots_by_plant(&p.plant_id).await {
+                    if assigned.contains(&plot.plot_id) {
+                        resolved_plant_id = Some(p.plant_id.0.clone());
+                        break;
+                    }
+                }
+            }
+        }
+
+        let plant_name = resolved_plant_id.as_deref().map(|pid| {
+            catalog_plants
+                .iter()
+                .find(|p| p.plant_id.0 == pid)
+                .map(|p| p.display_name.clone())
+                .or_else(|| plot.plant.clone())
+                .unwrap_or_else(|| pid.to_string())
+        });
+
+        let window = match st.platform.window(&plot.plot_id, from, to).await {
+            Ok(w) => w,
+            Err(_) => {
+                out.push(PlotRecoDto {
+                    plot_id: plot.plot_id,
+                    plot_name: plot.name,
+                    area_ha: plot.area_ha,
+                    plant_id: resolved_plant_id,
+                    plant_name,
+                    stage,
+                    sample_count: 0,
+                    risks: vec![],
+                    recommendation: None,
+                    message: Some("Gagal membaca data sensor petak.".into()),
+                });
+                continue;
+            }
+        };
+
+        let sample_count = window.readings.len();
+        if sample_count == 0 {
+            out.push(PlotRecoDto {
+                plot_id: plot.plot_id,
+                plot_name: plot.name,
+                area_ha: plot.area_ha,
+                plant_id: resolved_plant_id,
+                plant_name,
+                stage,
+                sample_count: 0,
+                risks: vec![],
+                recommendation: None,
+                message: Some("Belum ada pembacaan pada rentang waktu ini.".into()),
+            });
+            continue;
+        }
+
+        match analyzer.analyze(&window).await {
+            Ok(analysis) => {
+                let (recommendation, message) = match &resolved_plant_id {
+                    Some(pid) => match evaluator
+                        .evaluate(&PlantId::new(pid.clone()), stage, &analysis)
+                        .await
+                    {
+                        Ok(rec) => (Some(rec), None),
+                        Err(e) => (None, Some(format!("Evaluasi pakar gagal: {e}"))),
+                    },
+                    None => (
+                        None,
+                        Some(
+                            "Tanaman petak belum ditentukan; tandai petak di Filter Petak.".into(),
+                        ),
+                    ),
+                };
+                out.push(PlotRecoDto {
+                    plot_id: plot.plot_id,
+                    plot_name: plot.name,
+                    area_ha: plot.area_ha,
+                    plant_id: resolved_plant_id,
+                    plant_name,
+                    stage,
+                    sample_count: analysis.sample_count,
+                    risks: analysis.risks,
+                    recommendation,
+                    message,
+                });
+            }
+            Err(e) => {
+                out.push(PlotRecoDto {
+                    plot_id: plot.plot_id,
+                    plot_name: plot.name,
+                    area_ha: plot.area_ha,
+                    plant_id: resolved_plant_id,
+                    plant_name,
+                    stage,
+                    sample_count,
+                    risks: vec![],
+                    recommendation: None,
+                    message: Some(format!("Analisis belum tersedia: {e}")),
+                });
+            }
+        }
+    }
+
+    Ok(Json(out))
+}
+
+async fn seed_expert(
+    platform: &OrmPlatform,
+    catalog: &InMemoryPlantCatalog,
+    rules: &InMemoryRuleRepository,
+) {
+    let nanas = PlantId::new("nanas");
+    let padi = PlantId::new("padi-gambut");
+
+    let _ = catalog
+        .add_plant(PlantProfile {
+            plant_id: nanas.clone(),
+            display_name: "Nanas".into(),
+            applicable_stages: vec![GrowthStage::Flowering, GrowthStage::Fruiting],
+            notes: Some("Peka genangan air; butuh drainase baik".into()),
+        })
+        .await;
+    let _ = catalog
+        .add_plant(PlantProfile {
+            plant_id: padi.clone(),
+            display_name: "Padi Gambut".into(),
+            applicable_stages: vec![],
+            notes: Some("Toleran kelembapan tinggi".into()),
+        })
+        .await;
+
+    if let Ok(plots) = platform.list_plots().await {
+        for plot in plots {
+            if let Some(plant) = plot.plant.as_deref() {
+                let slug = plant_slug(plant);
+                if !slug.is_empty() {
+                    let _ = catalog.assign_plot(plot.plot_id, PlantId::new(slug)).await;
+                }
+            }
+        }
+    }
+
+    let _ = rules
+        .upsert_rule(TreatmentRule {
+            rule_id: "R-NANAS-DRY-1".into(),
+            plant_id: nanas.clone(),
+            stage: Some(GrowthStage::Flowering),
+            condition: RuleCondition {
+                risk_kind: RiskKind::Dryness,
+                min_level: RiskLevel::High,
+            },
+            action: "Siram nanas 2x sehari selama fase berbunga".into(),
+            priority: Priority::Urgent,
+            rationale: "Nanas sensitif kekeringan saat berbunga; risiko gagal bakal buah".into(),
+            version: String::new(),
+            authored_by: UserId::new(),
+            updated_at: Utc::now(),
+        })
+        .await;
+
+    let _ = rules
+        .upsert_rule(TreatmentRule {
+            rule_id: "R-PADI-WET-1".into(),
+            plant_id: padi,
+            stage: None,
+            condition: RuleCondition {
+                risk_kind: RiskKind::Waterlogging,
+                min_level: RiskLevel::Medium,
+            },
+            action: "Buka saluran drainase tersier untuk menurunkan tinggi muka air".into(),
+            priority: Priority::Normal,
+            rationale: "Genangan berkepanjangan menurunkan aerasi akar padi gambut".into(),
+            version: String::new(),
+            authored_by: UserId::new(),
+            updated_at: Utc::now(),
+        })
+        .await;
 }
 
 async fn forecast_plot(
@@ -544,6 +799,21 @@ async fn main() {
         spawn_live_simulator(platform.clone(), live_targets, live_secs);
     }
 
+    let expert_catalog = Arc::new(InMemoryPlantCatalog::new());
+    let expert_rules = Arc::new(InMemoryRuleRepository::new());
+    seed_expert(&platform, &expert_catalog, &expert_rules).await;
+
+    let expert_reco_router = axum::Router::new()
+        .route("/api/v1/recommendations", get(expert_recommendations))
+        .with_state(ExpertRecoState {
+            platform: platform.clone(),
+            catalog: expert_catalog.clone(),
+            rules: expert_rules.clone(),
+        });
+
+    let expert_router =
+        m5_expert::api::router(expert_catalog, expert_rules).merge(expert_reco_router);
+
     let m4_extra_routes = axum::Router::new()
         .route("/api/v1/plots/{id}/forecast", get(forecast_plot))
         .route("/api/v1/devices/{id}/forecast", get(forecast_device))
@@ -555,7 +825,8 @@ async fn main() {
         .with_state(platform.clone());
 
     let app = api::router_with_analyzer(platform, None, Some(Arc::new(ThresholdAnalyzer)))
-        .merge(m4_extra_routes);
+        .merge(m4_extra_routes)
+        .nest("/expert", expert_router);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
         .await

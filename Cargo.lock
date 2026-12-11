@@ -1036,6 +1036,7 @@ dependencies = [
  "axum",
  "chrono",
  "m4_analytics",
+ "m5_expert",
  "rusqlite",
  "sea-orm",
  "serde",

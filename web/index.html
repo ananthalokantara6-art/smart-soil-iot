@@ -986,6 +986,400 @@
       </div>
     </section>
 
+    <!-- TAB SISTEM PAKAR (MODUL 5 — TERPADU DENGAN GAYA DASHBOARD M3) -->
+    <section v-show="tab === 'pakar' && viewState === 'ready'" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h1>Sistem Pakar Tanaman</h1>
+          <p class="muted">Rekomendasi perlakuan per petak, katalog tanaman, basis aturan pakar berversi, dan pemetaan petak.</p>
+        </div>
+        <div class="segmented" role="group" aria-label="Sub-menu sistem pakar">
+          <button v-for="sub in expertSubTabs" :key="sub.key" type="button"
+            :class="{ active: expertSubTab === sub.key }"
+            :aria-pressed="expertSubTab === sub.key ? 'true' : 'false'"
+            @click="setExpertSubTab(sub.key)">{{ sub.label }}</button>
+        </div>
+      </div>
+
+      <div v-if="expertUnavailable" class="state-card empty compact">
+        <h2>Layanan Sistem Pakar belum aktif</h2>
+        <p>Jalankan server yang menyertakan rute <code>/expert/api/v1/*</code> (misalnya <code>demo_server</code>) untuk menggunakan fitur katalog tanaman dan aturan pakar.</p>
+        <button type="button" class="btn-retry" @click="loadExpertAll()">Coba lagi</button>
+      </div>
+
+      <template v-else>
+        <!-- SUB-TAB 1: TANAMAN & REKOMENDASI -->
+        <template v-if="expertSubTab === 'overview'">
+          <div class="card">
+            <div class="filters" style="margin-bottom:0;">
+              <label class="field">
+                <span>Fase tumbuh</span>
+                <select v-model="expertStage" @change="loadExpertOverview()">
+                  <option v-for="st in growthStages" :key="st.key" :value="st.key">{{ st.label }}</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Data yang dianalisis</span>
+                <select v-model.number="expertHours" @change="loadExpertOverview()">
+                  <option :value="1">1 jam terakhir</option>
+                  <option :value="6">6 jam terakhir</option>
+                  <option :value="24">24 jam terakhir</option>
+                  <option :value="168">7 hari terakhir</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-apply" @click="loadExpertOverview()" :disabled="expertBusy">
+                {{ expertBusy ? 'Memuat...' : 'Muat ulang' }}
+              </button>
+            </div>
+            <p class="muted small" style="margin:10px 0 0;">Fase tumbuh berlaku untuk evaluasi semua petak saat ini.</p>
+          </div>
+
+          <div v-if="expertOverviewError" class="banner error" role="alert">
+            <span>{{ expertOverviewError }}</span>
+            <button type="button" class="btn-retry sm" @click="loadExpertOverview()">Coba lagi</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Tanaman Terdaftar</h2>
+                <p class="muted small">Gabungan katalog pakar dan tanaman yang tercatat pada petak lahan.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="resp-table">
+                <thead>
+                  <tr><th>Tanaman</th><th>Kunci Aturan</th><th>Jumlah Petak</th><th>Aturan Pakar</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in expertPlantSummary" :key="row.key">
+                    <td data-label="Tanaman">
+                      <b>{{ row.name }}</b>
+                      <span v-if="!row.inCatalog" class="tag warn" style="margin-left:6px;">Belum di katalog</span>
+                    </td>
+                    <td data-label="Kunci Aturan"><code>{{ row.key }}</code></td>
+                    <td data-label="Jumlah Petak">{{ row.plotCount }}</td>
+                    <td data-label="Aturan Pakar">{{ row.ruleCount }}</td>
+                  </tr>
+                  <tr v-if="!expertPlantSummary.length">
+                    <td colspan="4" class="empty-cell">Belum ada tanaman terdaftar.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="expert-plot-grid" v-if="expertRecommendations.length">
+            <article class="card expert-plot-card" v-for="item in expertRecommendations" :key="item.plot_id">
+              <div class="card-head">
+                <div>
+                  <h2>{{ item.plot_name }}</h2>
+                  <p class="muted small">Petak <code>{{ shortId(item.plot_id) }}</code></p>
+                </div>
+                <span v-if="item.recommendation" class="tag" :class="expertPriorityMeta(item.recommendation.priority).cls">
+                  Prioritas {{ expertPriorityMeta(item.recommendation.priority).text }}
+                </span>
+              </div>
+
+              <dl class="meta-list compact" style="margin-top:0;margin-bottom:12px;">
+                <div class="meta-row"><dt>Tanaman</dt><dd>{{ item.plant_name ? formatPlantLabel(item.plant_name) : '\u2014' }}</dd></div>
+                <div class="meta-row"><dt>Kunci aturan</dt><dd><code>{{ item.plant_id || '\u2014' }}</code></dd></div>
+                <div class="meta-row"><dt>Luas lahan</dt><dd>{{ formatArea(item.area_ha) }}</dd></div>
+                <div class="meta-row"><dt>Fase tumbuh</dt><dd>{{ growthStageLabel(item.stage) }}</dd></div>
+                <div class="meta-row"><dt>Sampel dianalisis</dt><dd>{{ item.sample_count }}</dd></div>
+              </dl>
+
+              <div class="badge-row" style="margin-bottom:12px;" v-if="item.risks && item.risks.length">
+                <span class="tag" v-for="r in item.risks" :key="r.kind" :class="riskLevelMeta(r.level).cls">
+                  {{ riskLabel(r.kind) }}: {{ riskLevelMeta(r.level).text }}
+                </span>
+              </div>
+
+              <div v-if="item.recommendation" class="expert-reco-box" :class="expertPriorityMeta(item.recommendation.priority).cls">
+                <span class="m4-risk-title">Rekomendasi Perlakuan</span>
+                <strong class="expert-reco-action">{{ item.recommendation.action }}</strong>
+                <ul class="expert-reco-lines" v-if="item.recommendation.explanation && item.recommendation.explanation.length">
+                  <li v-for="(line, i) in item.recommendation.explanation" :key="i">{{ line }}</li>
+                </ul>
+                <span class="muted small">
+                  Aturan: {{ formatFiredRules(item.recommendation.fired_rules) }} &middot; Keyakinan {{ pct(item.recommendation.confidence) }}%
+                </span>
+              </div>
+
+              <div class="expert-rules-box">
+                <span class="m4-risk-title">Aturan Pakar Tanaman Ini ({{ rulesForPlant(item.plant_id).length }})</span>
+                <ul class="expert-rules-list" v-if="rulesForPlant(item.plant_id).length">
+                  <li v-for="rule in rulesForPlant(item.plant_id)" :key="rule.rule_id">
+                    <span class="expert-rule-text">
+                      <b>{{ rule.rule_id }}</b> {{ rule.version }}<template v-if="rule.stage"> (fase {{ growthStageLabel(rule.stage) }})</template>:
+                      {{ riskLabel(rule.condition.risk_kind) }} &ge; {{ riskLevelMeta(rule.condition.min_level).text }} &rarr; {{ rule.action }}
+                    </span>
+                    <span class="tag" :class="expertRuleBadge(item, rule).cls">{{ expertRuleBadge(item, rule).text }}</span>
+                  </li>
+                </ul>
+                <p v-else class="muted small" style="margin:6px 0 0;">Belum ada aturan khusus tanaman ini; memakai aturan dasar.</p>
+              </div>
+
+              <p v-if="item.message" class="muted small" style="margin:10px 0 0;">{{ item.message }}</p>
+            </article>
+          </div>
+          <div v-else-if="!expertBusy" class="state-card empty compact">
+            <h2>Belum ada petak terdaftar</h2>
+            <p>Petak lahan yang aktif akan otomatis dievaluasi dan ditampilkan di sini.</p>
+          </div>
+        </template>
+
+        <!-- SUB-TAB 2: KATALOG & TAMBAH TANAMAN -->
+        <template v-else-if="expertSubTab === 'plants'">
+          <div class="m2-split">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Tambah Tanaman</h2>
+                  <p class="muted small">Cukup isi nama tanaman; ID dibuat otomatis.</p>
+                </div>
+              </div>
+              <form class="m2-form" @submit.prevent="submitExpertPlant">
+                <div class="m2-field">
+                  <label for="expPlantName">Nama tanaman</label>
+                  <input id="expPlantName" v-model="expertPlantForm.display_name" placeholder="mis. Nanas" required />
+                </div>
+                <details class="expert-adv">
+                  <summary>Opsi lanjutan</summary>
+                  <div class="m2-form" style="margin-top:10px;">
+                    <div class="m2-field">
+                      <label for="expPlantId">ID tanaman (kosong = otomatis dari nama)</label>
+                      <input id="expPlantId" v-model="expertPlantForm.plant_id" placeholder="mis. nanas" />
+                    </div>
+                    <div class="m2-field">
+                      <span>Fase tumbuh yang relevan (kosong = semua fase)</span>
+                      <div class="stage-check-row">
+                        <label class="check" v-for="st in growthStages" :key="'ps-' + st.key">
+                          <input type="checkbox" :value="st.key" v-model="expertPlantForm.applicable_stages" />
+                          <span>{{ st.label }}</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="m2-field">
+                      <label for="expPlantNotes">Catatan</label>
+                      <textarea id="expPlantNotes" v-model="expertPlantForm.notes" rows="2" placeholder="Catatan agronomi opsional"></textarea>
+                    </div>
+                  </div>
+                </details>
+                <button type="submit" class="m2-btn-primary" :disabled="expertBusy">Tambah Tanaman</button>
+              </form>
+              <div v-if="expertPlantStatus" class="banner" :class="expertPlantStatusType" style="margin-top:12px;margin-bottom:0;" role="status">
+                <span>{{ expertPlantStatus }}</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Katalog Tanaman ({{ expertPlants.length }})</h2>
+                  <p class="muted small">Tanaman terdaftar otomatis muncul sebagai pilihan pada aturan dan filter petak.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="resp-table">
+                  <thead>
+                    <tr><th>ID</th><th>Nama</th><th>Fase Relevan</th><th>Catatan</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="p in expertPlants" :key="p.plant_id">
+                      <td data-label="ID"><code>{{ p.plant_id }}</code></td>
+                      <td data-label="Nama"><b>{{ p.display_name }}</b></td>
+                      <td data-label="Fase Relevan">{{ (p.applicable_stages && p.applicable_stages.length) ? p.applicable_stages.map(growthStageLabel).join(', ') : 'Semua fase' }}</td>
+                      <td data-label="Catatan">{{ p.notes || '\u2014' }}</td>
+                    </tr>
+                    <tr v-if="!expertPlants.length">
+                      <td colspan="4" class="empty-cell">Belum ada tanaman di katalog.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- SUB-TAB 3: ATURAN PERLAKUAN -->
+        <template v-else-if="expertSubTab === 'rules'">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>{{ expertRuleForm.rule_id ? 'Ubah Aturan (' + expertRuleForm.rule_id + ')' : 'Aturan Perlakuan Baru' }}</h2>
+                <p class="muted small">Jika risiko tertentu mencapai tingkat ambang pada tanaman terpilih, sistem menyarankan tindakan ini. Menyimpan dengan ID sama akan membuat versi baru.</p>
+              </div>
+            </div>
+            <form class="m2-form" @submit.prevent="submitExpertRule">
+              <div class="m2-form-grid">
+                <div class="m2-field">
+                  <label for="expRulePlant">Tanaman</label>
+                  <select id="expRulePlant" v-model="expertRuleForm.plant_id" required>
+                    <option v-for="p in expertPlants" :key="p.plant_id" :value="p.plant_id">{{ p.display_name }} ({{ p.plant_id }})</option>
+                  </select>
+                </div>
+                <div class="m2-field">
+                  <label for="expRuleRisk">Jika risiko</label>
+                  <select id="expRuleRisk" v-model="expertRuleForm.risk_kind">
+                    <option value="waterlogging">Genangan (Waterlogging)</option>
+                    <option value="dryness">Kekeringan (Dryness)</option>
+                    <option value="ph_shift">Pergeseran pH</option>
+                    <option value="ec_anomaly">Anomali EC</option>
+                  </select>
+                </div>
+                <div class="m2-field">
+                  <label for="expRuleLevel">Mencapai tingkat</label>
+                  <select id="expRuleLevel" v-model="expertRuleForm.min_level">
+                    <option value="low">Rendah (Low)</option>
+                    <option value="medium">Sedang (Medium)</option>
+                    <option value="high">Tinggi (High)</option>
+                    <option value="critical">Kritis (Critical)</option>
+                  </select>
+                </div>
+                <div class="m2-field">
+                  <label for="expRulePriority">Prioritas</label>
+                  <select id="expRulePriority" v-model="expertRuleForm.priority">
+                    <option value="low">Rendah (Low)</option>
+                    <option value="normal">Normal</option>
+                    <option value="urgent">Mendesak (Urgent)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="m2-field">
+                <label for="expRuleAction">Maka tindakan</label>
+                <input id="expRuleAction" v-model="expertRuleForm.action" placeholder="mis. Siram nanas 2x sehari" required />
+              </div>
+              <details class="expert-adv" :open="expertRuleAdvOpen" @toggle="expertRuleAdvOpen = $event.target.open">
+                <summary>Opsi lanjutan</summary>
+                <div class="m2-form" style="margin-top:10px;">
+                  <div class="m2-form-grid" style="margin-bottom:0;">
+                    <div class="m2-field">
+                      <label for="expRuleStage">Fase tumbuh (kosong = semua fase)</label>
+                      <select id="expRuleStage" v-model="expertRuleForm.stage">
+                        <option value="">(semua fase)</option>
+                        <option v-for="st in growthStages" :key="'rs-' + st.key" :value="st.key">{{ st.label }}</option>
+                      </select>
+                    </div>
+                    <div class="m2-field">
+                      <label for="expRuleId">ID aturan (kosong = otomatis)</label>
+                      <input id="expRuleId" v-model="expertRuleForm.rule_id" placeholder="mis. R-NANAS-DRY-1" />
+                    </div>
+                  </div>
+                  <div class="m2-field">
+                    <label for="expRuleRationale">Alasan / rasional</label>
+                    <textarea id="expRuleRationale" v-model="expertRuleForm.rationale" rows="2" placeholder="Mengapa aturan ini dibuat"></textarea>
+                  </div>
+                </div>
+              </details>
+              <div class="m2-inline-row">
+                <button type="submit" class="m2-btn-primary" style="max-width:220px;" :disabled="expertBusy">Simpan Aturan</button>
+                <button v-if="expertRuleForm.rule_id" type="button" class="m2-btn-secondary" @click="resetExpertRuleForm">Batal Ubah</button>
+              </div>
+            </form>
+            <div v-if="expertRuleStatus" class="banner" :class="expertRuleStatusType" style="margin-top:12px;margin-bottom:0;" role="status">
+              <span>{{ expertRuleStatus }}</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Aturan Tersimpan</h2>
+                <p class="muted small">Versi terbaru tiap aturan untuk tanaman terpilih.</p>
+              </div>
+              <label class="field detail-device-field">
+                <span>Tanaman</span>
+                <select v-model="expertRulesFilter" @change="loadExpertRules(expertRulesFilter)">
+                  <option value="">(pilih tanaman)</option>
+                  <option v-for="p in expertPlants" :key="'rf-' + p.plant_id" :value="p.plant_id">{{ p.display_name }} ({{ p.plant_id }})</option>
+                </select>
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="resp-table">
+                <thead>
+                  <tr><th>ID</th><th>Versi</th><th>Fase</th><th>Kondisi</th><th>Tindakan</th><th>Prioritas</th><th>Aksi</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="rule in expertCurrentRules" :key="rule.rule_id">
+                    <td data-label="ID"><code>{{ rule.rule_id }}</code></td>
+                    <td data-label="Versi"><span class="tag info">{{ rule.version }}</span></td>
+                    <td data-label="Fase">{{ rule.stage ? growthStageLabel(rule.stage) : 'Semua fase' }}</td>
+                    <td data-label="Kondisi">{{ riskLabel(rule.condition.risk_kind) }} &ge; {{ riskLevelMeta(rule.condition.min_level).text }}</td>
+                    <td data-label="Tindakan">{{ rule.action }}</td>
+                    <td data-label="Prioritas"><span class="tag" :class="expertPriorityMeta(rule.priority).cls">{{ expertPriorityMeta(rule.priority).text }}</span></td>
+                    <td data-label="Aksi"><button type="button" class="m2-btn-secondary" @click="editExpertRule(rule)">Ubah</button></td>
+                  </tr>
+                  <tr v-if="!expertCurrentRules.length">
+                    <td colspan="7" class="empty-cell">{{ expertRulesFilter ? 'Belum ada aturan untuk tanaman ini.' : 'Pilih tanaman untuk melihat aturannya.' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
+
+        <!-- SUB-TAB 4: FILTER & PEMETAAN PETAK -->
+        <template v-else-if="expertSubTab === 'plots'">
+          <div class="m2-split">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Tandai Petak</h2>
+                  <p class="muted small">Petak yang sudah ada akan berpindah ke tanaman yang dipilih.</p>
+                </div>
+              </div>
+              <form class="m2-form" @submit.prevent="submitExpertAssign">
+                <div class="m2-field">
+                  <label for="expAssignPlant">Tanaman</label>
+                  <select id="expAssignPlant" v-model="expertAssignForm.plant_id" required>
+                    <option v-for="p in expertPlants" :key="'ap-' + p.plant_id" :value="p.plant_id">{{ p.display_name }} ({{ p.plant_id }})</option>
+                  </select>
+                </div>
+                <div class="m2-field">
+                  <label for="expAssignPlot">ID petak (kosong = buat ID petak baru)</label>
+                  <input id="expAssignPlot" v-model="expertAssignForm.plot_id" placeholder="UUID petak, opsional" list="m3PlotsDatalist" />
+                  <datalist id="m3PlotsDatalist">
+                    <option v-for="pl in Object.values(plotsById)" :key="pl.plot_id" :value="pl.plot_id">{{ pl.name }}</option>
+                  </datalist>
+                </div>
+                <button type="submit" class="m2-btn-primary" :disabled="expertBusy">Tandai Petak Menanam Tanaman Ini</button>
+              </form>
+              <div v-if="expertAssignStatus" class="banner" :class="expertAssignStatusType" style="margin-top:12px;margin-bottom:0;" role="status">
+                <span>{{ expertAssignStatus }}</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Petak per Tanaman</h2>
+                  <p class="muted small">Daftar petak yang menanam tanaman terpilih.</p>
+                </div>
+                <label class="field detail-device-field">
+                  <span>Tanaman</span>
+                  <select v-model="expertPlotsFilter" @change="loadExpertPlots(expertPlotsFilter)">
+                    <option value="">(pilih tanaman)</option>
+                    <option v-for="p in expertPlants" :key="'pf-' + p.plant_id" :value="p.plant_id">{{ p.display_name }} ({{ p.plant_id }})</option>
+                  </select>
+                </label>
+              </div>
+              <ul class="expert-plot-list" v-if="expertFilteredPlots.length">
+                <li v-for="pid in expertFilteredPlots" :key="pid">
+                  <b>{{ plotNameFor(pid) }}</b>
+                  <code>{{ pid }}</code>
+                </li>
+              </ul>
+              <p v-else class="muted small" style="margin:0;">
+                {{ expertPlotsFilter ? 'Belum ada petak yang menanam tanaman ini.' : 'Pilih tanaman untuk melihat daftar petaknya.' }}
+              </p>
+            </div>
+          </div>
+        </template>
+      </template>
+    </section>
+
     <!-- TAB 6: KONTROL PERANGKAT -->
     <section v-if="authUser.role !== 'Viewer'" v-show="tab === 'perangkat_m2' && viewState === 'ready'" class="tab-panel">
       <div class="section-head">

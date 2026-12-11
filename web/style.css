@@ -1779,3 +1779,141 @@ select { min-height: var(--control-h); }
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+   MODUL 5: TAB SISTEM PAKAR (MENYATU DENGAN GAYA DASHBOARD M3)
+   ============================================================================ */
+.m2-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--text);
+  font-size: 13.5px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.expert-adv {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--inset);
+}
+
+.expert-adv > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+
+.stage-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.expert-plot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  gap: 16px;
+}
+
+.expert-plot-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.expert-reco-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--inset);
+  margin-bottom: 12px;
+}
+
+.expert-reco-box.warn {
+  border-color: color-mix(in srgb, var(--seg-warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn-bg) 35%, var(--card));
+}
+
+.expert-reco-box.bad {
+  border-color: color-mix(in srgb, var(--seg-bad) 45%, var(--line));
+  background: color-mix(in srgb, var(--bad-bg) 35%, var(--card));
+}
+
+.expert-reco-box.ok {
+  border-color: color-mix(in srgb, var(--seg-ok) 35%, var(--line));
+  background: color-mix(in srgb, var(--ok-bg) 30%, var(--card));
+}
+
+.expert-reco-action {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.expert-reco-lines {
+  margin: 2px 0 4px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.expert-rules-box {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.expert-rules-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.expert-rules-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  font-size: 12.5px;
+}
+
+.expert-rule-text {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.4;
+}
+
+.expert-plot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.expert-plot-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  font-size: 13px;
+}
