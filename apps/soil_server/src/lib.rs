@@ -14,13 +14,16 @@ use soil_contracts::{
 
 use m1_sensing::RangeValidator;
 use m2_gateway::{Gateway, StaticDirectory};
-use m3_platform::OrmPlatform;
+use m3_platform::SqlitePlatform;
 use m4_analytics::ThresholdAnalyzer;
 use m5_expert::knowledge_base::{InMemoryRuleRepository, KnowledgeBaseRuleEvaluator};
 use m6_plugin::PluginRegistry;
 
 pub struct App {
-    pub platform: Arc<OrmPlatform>,
+    pub platform: Arc<SqlitePlatform>,
+    /// Basis aturan pakar M5 (dapat diisi lewat dashboard pakar); dipakai oleh
+    /// `KnowledgeBaseRuleEvaluator` yang terpasang di `registry`, jatuh ke aturan
+    /// dasar M5 selama belum ada aturan pakar yang cocok untuk tanaman/fase/risiko.
     pub rules: Arc<InMemoryRuleRepository>,
     pub registry: PluginRegistry,
     gateway: Gateway,
@@ -28,32 +31,23 @@ pub struct App {
 }
 
 impl App {
-    /// Membangun aplikasi dengan database dari DATABASE_URL (PostgreSQL / Supabase),
-    /// atau fallback otomatis ke ORM in-memory jika DATABASE_URL belum disetel.
-    pub async fn new(device: DeviceId, owner: UserId, plot_id: PlotId) -> Result<Self> {
-        let platform = match std::env::var("DATABASE_URL") {
-            Ok(url) if !url.trim().is_empty() => OrmPlatform::connect(&url).await?,
-            _ => OrmPlatform::open_in_memory().await?,
-        };
-        Self::with_platform(device, owner, plot_id, Arc::new(platform))
-    }
-
-    /// Membangun aplikasi dengan ORM in-memory (khusus unit/E2E test agar cepat & bersih).
-    pub async fn new_in_memory(device: DeviceId, owner: UserId, plot_id: PlotId) -> Result<Self> {
+    /// Membangun aplikasi dengan satu perangkat, satu pemilik, dan satu petak.
+    pub fn new(device: DeviceId, owner: UserId, plot_id: PlotId) -> Result<Self> {
         Self::with_platform(
             device,
             owner,
             plot_id,
-            Arc::new(OrmPlatform::open_in_memory().await?),
+            Arc::new(SqlitePlatform::open_in_memory()?),
         )
     }
 
-    /// Sama seperti `new`, tetapi memakai database yang sudah dibuka.
+    /// Sama seperti `new`, tetapi memakai database yang sudah dibuka
+    /// (mis. `SqlitePlatform::open("soil.db")`).
     pub fn with_platform(
         device: DeviceId,
         owner: UserId,
         plot_id: PlotId,
-        platform: Arc<OrmPlatform>,
+        platform: Arc<SqlitePlatform>,
     ) -> Result<Self> {
         let mut directory = StaticDirectory::new();
         directory.register(device, owner, plot_id);
@@ -64,6 +58,9 @@ impl App {
             platform.clone(),
         );
 
+        // M4 dan M5 masuk lewat M6 sebagai plugin. Evaluator M5 memakai basis
+        // pengetahuan pakar (`rules`); tanpa aturan pakar yang cocok, dia jatuh
+        // ke aturan dasar bawaan M5 (lihat `KnowledgeBaseRuleEvaluator`).
         let rules = Arc::new(InMemoryRuleRepository::new());
         let mut registry = PluginRegistry::new();
         registry.install(&ThresholdAnalyzer)?;

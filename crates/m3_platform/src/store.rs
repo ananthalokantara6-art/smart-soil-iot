@@ -21,7 +21,8 @@ const SCHEMA: &str = include_str!("../sql/schema.sql");
 
 const READING_COLUMNS: &str =
     "device_id, plot_id, ts_ms, moisture, temperature, ph, ec, quality, npk_pct, npk_category";
-const DEVICE_COLUMNS: &str = "device_id, external_id, name, region, plot_id, plant";
+const DEVICE_COLUMNS: &str =
+    "device_id, external_id, name, region, latitude, longitude, plot_id, plant";
 
 fn db(error: rusqlite::Error) -> ContractError {
     ContractError::Storage(error.to_string())
@@ -146,8 +147,10 @@ fn plot_from_row(row: &Row) -> rusqlite::Result<PlotMeta> {
     Ok(PlotMeta {
         plot_id: PlotId(uuid_at(row, 0)?),
         name: row.get(1)?,
-        area_ha: row.get(2)?,
-        plant: row.get(3)?,
+        latitude: row.get(2)?,
+        longitude: row.get(3)?,
+        area_ha: row.get(4)?,
+        plant: row.get(5)?,
     })
 }
 
@@ -157,8 +160,10 @@ fn device_from_row(row: &Row) -> rusqlite::Result<DeviceMeta> {
         external_id: row.get(1)?,
         name: row.get(2)?,
         region: row.get(3)?,
-        plot_id: optional_uuid_at(row, 4)?.map(PlotId),
-        plant: row.get(5)?,
+        latitude: row.get(4)?,
+        longitude: row.get(5)?,
+        plot_id: optional_uuid_at(row, 6)?.map(PlotId),
+        plant: row.get(7)?,
     })
 }
 
@@ -274,13 +279,15 @@ impl SqlitePlatform {
     pub fn register_plot(&self, meta: PlotMeta) -> Result<()> {
         self.lock()?
             .execute(
-                "INSERT OR REPLACE INTO plots (plot_id, name, area_ha, plant)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO plots (plot_id, name, latitude, longitude, area_ha, plant)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     meta.plot_id.to_string(),
                     meta.name,
+                    meta.latitude,
+                    meta.longitude,
                     meta.area_ha,
-                    meta.plant
+                    meta.plant,
                 ],
             )
             .map_err(db)?;
@@ -289,7 +296,7 @@ impl SqlitePlatform {
 
     pub fn list_plots(&self) -> Result<Vec<PlotMeta>> {
         self.query_rows(
-            "SELECT plot_id, name, area_ha, plant FROM plots ORDER BY name",
+            "SELECT plot_id, name, latitude, longitude, area_ha, plant FROM plots ORDER BY name",
             &[],
             plot_from_row,
         )
@@ -329,11 +336,13 @@ impl SqlitePlatform {
 
     pub fn register_device(&self, meta: DeviceMeta) -> Result<()> {
         let sql = format!(
-            "INSERT INTO devices ({DEVICE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO devices ({DEVICE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(device_id) DO UPDATE SET
                 external_id = excluded.external_id,
                 name = excluded.name,
                 region = excluded.region,
+                latitude = excluded.latitude,
+                longitude = excluded.longitude,
                 plot_id = excluded.plot_id,
                 plant = excluded.plant"
         );
@@ -344,6 +353,8 @@ impl SqlitePlatform {
                 meta.external_id,
                 meta.name,
                 meta.region,
+                meta.latitude,
+                meta.longitude,
                 meta.plot_id.map(|p| p.to_string()),
                 meta.plant,
             ],

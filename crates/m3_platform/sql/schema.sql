@@ -26,6 +26,8 @@ CREATE INDEX IF NOT EXISTS idx_alerts_plot_ts ON alerts (plot_id, ts_ms);
 CREATE TABLE IF NOT EXISTS plots (
     plot_id   TEXT PRIMARY KEY,
     name      TEXT NOT NULL,
+    latitude  REAL,
+    longitude REAL,
     area_ha   REAL,
     plant     TEXT
 );
@@ -35,6 +37,8 @@ CREATE TABLE IF NOT EXISTS devices (
     external_id TEXT UNIQUE,
     name        TEXT NOT NULL,
     region      TEXT,
+    latitude    REAL,
+    longitude   REAL,
     plot_id     TEXT,
     plant       TEXT
 );
