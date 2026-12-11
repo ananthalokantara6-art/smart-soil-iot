@@ -5,3 +5,4 @@ kind = "analytics"
 description = "Independent plugin: flags soil salinity from EC and pH drift away from the peat range"
 requires_contracts_major = 0
 library = "ec_salinity"
+source = "."
