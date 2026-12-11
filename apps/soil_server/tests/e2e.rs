@@ -31,7 +31,9 @@ async fn feed(app: &App, device: DeviceId, moisture: f32, count: i64) -> chrono:
 #[tokio::test]
 async fn waterlogged_plot_gets_drainage_recommendation_and_alert() {
     let (device, plot) = (DeviceId::new(), PlotId::new());
-    let app = App::new(device, UserId::new(), plot).unwrap();
+    let app = App::new_in_memory(device, UserId::new(), plot)
+        .await
+        .unwrap();
     let start = feed(&app, device, 93.0, 30).await;
 
     let (analysis, rec) = app
@@ -51,7 +53,7 @@ async fn waterlogged_plot_gets_drainage_recommendation_and_alert() {
     assert_eq!(rec.provenance.source, "m5.basic_rules");
     assert_eq!(analysis.provenance.source, "m4.threshold_risk");
 
-    let alerts = app.platform.alerts_for(&plot).unwrap();
+    let alerts = app.platform.alerts_for(&plot).await.unwrap();
     assert!(!alerts.is_empty());
     assert!(alerts.iter().any(|a| a.level >= AlertLevel::Warning));
 }
@@ -59,7 +61,9 @@ async fn waterlogged_plot_gets_drainage_recommendation_and_alert() {
 #[tokio::test]
 async fn healthy_plot_has_no_alert() {
     let (device, plot) = (DeviceId::new(), PlotId::new());
-    let app = App::new(device, UserId::new(), plot).unwrap();
+    let app = App::new_in_memory(device, UserId::new(), plot)
+        .await
+        .unwrap();
     let start = feed(&app, device, 60.0, 30).await;
 
     let (_, rec) = app
@@ -73,13 +77,15 @@ async fn healthy_plot_has_no_alert() {
         .unwrap();
 
     assert_eq!(rec.priority, Priority::Low);
-    assert!(app.platform.alerts_for(&plot).unwrap().is_empty());
+    assert!(app.platform.alerts_for(&plot).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn unknown_device_is_rejected_end_to_end() {
     let (device, plot) = (DeviceId::new(), PlotId::new());
-    let app = App::new(device, UserId::new(), plot).unwrap();
+    let app = App::new_in_memory(device, UserId::new(), plot)
+        .await
+        .unwrap();
 
     let err = app
         .ingest(raw(DeviceId::new(), Utc::now(), 60.0))
@@ -91,7 +97,9 @@ async fn unknown_device_is_rejected_end_to_end() {
 #[tokio::test]
 async fn disabling_the_analyzer_plugin_stops_assessment() {
     let (device, plot) = (DeviceId::new(), PlotId::new());
-    let mut app = App::new(device, UserId::new(), plot).unwrap();
+    let mut app = App::new_in_memory(device, UserId::new(), plot)
+        .await
+        .unwrap();
     let start = feed(&app, device, 60.0, 5).await;
 
     app.registry

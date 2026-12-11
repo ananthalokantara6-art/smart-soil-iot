@@ -9,7 +9,7 @@ use soil_server::App;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (device, owner, plot) = (DeviceId::new(), UserId::new(), PlotId::new());
-    let app = App::new(device, owner, plot)?;
+    let app = App::new(device, owner, plot).await?;
 
     let mut generator = FakeSensorGenerator::new(2026);
     let start = Utc::now() - Duration::minutes(30);
@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "Peringatan        : {}",
-        app.platform.alerts_for(&plot)?.len()
+        app.platform.alerts_for(&plot).await?.len()
     );
     Ok(())
 }
