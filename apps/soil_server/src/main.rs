@@ -58,12 +58,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Peringatan        : {}",
         app.platform.alerts_for(&plot).await?.len()
     );
-    Ok(())
-
-    println!(
-        "Peringatan        : {}",
-        app.platform.alerts_for(&plot).await?.len()
-    );
 
     let router = m3_platform::api::router_with_analyzer(
         app.platform.clone(),
@@ -76,4 +70,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
-

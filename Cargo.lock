@@ -1872,6 +1872,7 @@ dependencies = [
 name = "soil_server"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "m1_sensing",
  "m2_gateway",
