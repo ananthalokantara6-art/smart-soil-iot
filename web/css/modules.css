@@ -503,6 +503,78 @@
   transition: width 0.35s ease;
 }
 
+/* Provenance collapsible di bawah Tab Analisis & Rekomendasi */
+.m4-prov-details {
+  padding: 0;
+}
+
+.m4-prov-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 15px 18px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.m4-prov-summary::-webkit-details-marker {
+  display: none;
+}
+
+.m4-prov-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.m4-prov-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0 18px;
+  padding: 14px 0 18px;
+  border-top: 1px solid var(--line);
+}
+
+.m4-prov-group {
+  min-width: 0;
+}
+
+.m4-prov-group .meta-row {
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.m4-prov-group .meta-row dd {
+  text-align: left;
+}
+
+.m4-prov-group h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  letter-spacing: -0.1px;
+}
+
+.m4-prov-inputs {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m4-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.m4-chip {
+  font-size: 11px;
+  padding: 3px 7px;
+}
+
 @media (max-width: 1120px) {
   .m4-top-grid,
   .m4-top-grid.with-sqi {
@@ -521,6 +593,9 @@
   }
   .m4-risk-grid,
   .m4-trend-grid {
+    grid-template-columns: 1fr;
+  }
+  .m4-prov-body {
     grid-template-columns: 1fr;
   }
 }
