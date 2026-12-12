@@ -1,5 +1,13 @@
 //! Klien jaringan Wi-Fi Station (STA) + `smoltcp` TCP/DHCP (*Imperative Shell*)
 //! untuk mengirimkan JSON `Snapshot` Modul 1 ke Gateway Modul 2 melalui **HTTP POST**.
+//!
+//! Seluruh pemformatan request HTTP, parsing IPv4/port, dan parsing status HTTP dipisahkan
+//! ke modul murni `crate::http`, sehingga modul ini hanya mengurus efek samping I/O jaringan.
+//!
+//! Referensi:
+//! - **Espressif `esp-radio` Documentation** (*Wi-Fi Station Mode*, kebutuhan heap 47–57 KB).
+//! - **RFC 2131** (*Dynamic Host Configuration Protocol — DHCPv4*).
+//! - **RFC 9293** (*Transmission Control Protocol*) & **RFC 6335** (port dinamis `49152..=65535`).
 
 use alloc::{boxed::Box, format, string::String, vec};
 use core::{
@@ -28,11 +36,18 @@ use crate::http::{
 use crate::protocol::{Snapshot, emit_wifi_status};
 use crate::sensors::delay_ms;
 
-/// MTU standar IEEE 802.3 Ethernet yang diekspos oleh antarmuka STA `esp-radio` ke `smoltcp`.
+/// MTU standar IEEE 802.3 Ethernet (`1500` byte) yang diekspos antarmuka STA ke `smoltcp`.
 const WIFI_MTU: usize = 1500;
 
-/// Ukuran buffer RX/TX soket TCP `smoltcp` (dialokasikan di heap agar frame stack tetap kecil).
+/// Ukuran buffer RX/TX soket TCP `smoltcp` (`1536` byte, dialokasikan di heap agar ukuran
+/// frame stack tetap aman di bawah batas 1024 byte `clippy::large_stack_frames`).
 const TCP_BUF_SIZE: usize = 1536;
+
+/// Awal rentang port sumber dinamis/ephemeral IANA (`49152..=65535`, Referensi: **RFC 6335**).
+const EPHEMERAL_PORT_BASE: u16 = 49_152;
+
+/// Rentang rotasi port lokal per siklus untuk menghindari tabrakan `TIME_WAIT` antar-request.
+const EPHEMERAL_PORT_SPAN: u16 = 10_000;
 
 /// Kesalahan terstruktur pada koneksi Wi-Fi atau transaksi HTTP POST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +65,7 @@ pub enum HttpSendError {
 }
 
 impl HttpSendError {
-    /// Mengembalikan kode ringkas statis untuk log serial NDJSON.
+    /// Mengembalikan kode ringkas statis untuk log serial NDJSON secara murni.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InvalidTarget => "invalid_target",
@@ -65,10 +80,14 @@ impl HttpSendError {
 /// Pembungkus `esp_radio::wifi::Interface` agar memenuhi trait `smoltcp::phy::Device`.
 struct SmoltcpWifiDevice(Interface);
 
+/// Token penerima frame Ethernet dari antrean RX `esp-radio` untuk `smoltcp`.
 struct SmoltcpRxToken(WifiRxToken);
+
+/// Token pengirim frame Ethernet menuju antrean TX `esp-radio` untuk `smoltcp`.
 struct SmoltcpTxToken(WifiTxToken);
 
 impl RxToken for SmoltcpRxToken {
+    /// Mengkonsumsi buffer frame yang diterima driver Wi-Fi dan meneruskannya ke parser `smoltcp`.
     fn consume<R, F>(self, f: F) -> R
     where
         F: FnOnce(&[u8]) -> R,
@@ -78,6 +97,7 @@ impl RxToken for SmoltcpRxToken {
 }
 
 impl TxToken for SmoltcpTxToken {
+    /// Mengalokasikan frame TX berukuran `len`, mengisinya melalui closure `f`, lalu mengirimkannya.
     fn consume<R, F>(self, len: usize, f: F) -> R
     where
         F: FnOnce(&mut [u8]) -> R,
@@ -96,6 +116,7 @@ impl Device for SmoltcpWifiDevice {
     where
         Self: 'a;
 
+    /// Mengambil pasangan token RX/TX apabila ada paket masuk dari driver `esp-radio`.
     fn receive(
         &mut self,
         _timestamp: SmoltcpInstant,
@@ -105,10 +126,12 @@ impl Device for SmoltcpWifiDevice {
             .map(|(rx, tx)| (SmoltcpRxToken(rx), SmoltcpTxToken(tx)))
     }
 
+    /// Meminta token TX apabila antrean kirim driver Wi-Fi siap menerima paket baru.
     fn transmit(&mut self, _timestamp: SmoltcpInstant) -> Option<Self::TxToken<'_>> {
         self.0.transmit().map(SmoltcpTxToken)
     }
 
+    /// Mendeklarasikan kapabilitas antarmuka Ethernet dengan MTU `1500` byte ke `smoltcp`.
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
         caps.max_transmission_unit = WIFI_MTU;
@@ -117,7 +140,7 @@ impl Device for SmoltcpWifiDevice {
     }
 }
 
-/// Membuat `Waker` tanpa-aksi (*noop*) untuk polling bounded future `connect_async`.
+/// Membuat `Waker` tanpa-aksi (*noop*) untuk polling *bounded* pada `Future` koneksi Wi-Fi.
 fn noop_waker() -> Waker {
     const VTABLE: RawWakerVTable = RawWakerVTable::new(
         |ptr| RawWaker::new(ptr, &VTABLE),
@@ -129,7 +152,8 @@ fn noop_waker() -> Waker {
     unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
 }
 
-/// Menjalankan satu `Future` hingga selesai atau hingga melampaui `timeout_ms` milidetik.
+/// Menjalankan satu `Future` hingga selesai atau hingga melampaui batas `timeout_ms` milidetik
+/// agar loop sensor utama tidak pernah terblokir permanen.
 fn poll_future_with_timeout<F: Future>(future: F, timeout_ms: u64) -> Option<F::Output> {
     let mut fut = pin!(future);
     let waker = noop_waker();
@@ -147,13 +171,28 @@ fn poll_future_with_timeout<F: Future>(future: F, timeout_ms: u64) -> Option<F::
     }
 }
 
-/// Mengonversi waktu sistem `esp_hal` menjadi `smoltcp::time::Instant`.
+/// Mengonversi stempel waktu `esp_hal::time::Instant` ke `smoltcp::time::Instant`.
 fn smoltcp_now() -> SmoltcpInstant {
     let millis = Instant::now().duration_since_epoch().as_millis() as i64;
     SmoltcpInstant::from_millis(millis)
 }
 
-/// Membangun konfigurasi Station Wi-Fi (`Open` jika password kosong, `WpaWpa2Personal` jika diisi).
+/// Memilih nomor port sumber ephemeral (`49152..=59151`) secara deterministik dari `cycle`
+/// agar koneksi TCP baru tidak bertabrakan dengan status `TIME_WAIT` (Referensi: **RFC 6335**).
+fn ephemeral_port_for(cycle: u32) -> u16 {
+    EPHEMERAL_PORT_BASE + ((cycle as u16) % EPHEMERAL_PORT_SPAN)
+}
+
+/// Merender seluruh permintaan HTTP/1.1 POST menjadi `String` secara deterministik menggunakan
+/// `HttpPostRequest::fmt`.
+fn format_http_payload(target: HttpTarget<'_>, snap: &Snapshot) -> String {
+    let mut payload = String::new();
+    let _ = write!(payload, "{}", HttpPostRequest { target, snapshot: snap });
+    payload
+}
+
+/// Membangun konfigurasi Station Wi-Fi (`Open` jika password kosong, `WpaWpa2Personal` jika diisi)
+/// secara murni tanpa efek samping perangkat keras.
 fn build_station_config(ssid: &str, password: &str) -> Option<WifiModeConfig> {
     let ssid_val = ssid.try_into().ok()?;
     let auth = if password.is_empty() {
@@ -182,8 +221,8 @@ pub struct WifiHttpClient<'d> {
 }
 
 impl<'d> WifiHttpClient<'d> {
-    /// Menginisialisasi antarmuka Wi-Fi STA, stack `smoltcp`, soket DHCPv4, dan soket TCP,
-    /// lalu mencoba menyambung ke AP serta menunggu alamat IPv4 hingga `WIFI_CONNECT_TIMEOUT_MS`.
+    /// Menginisialisasi antarmuka Wi-Fi STA, stack `smoltcp`, soket DHCPv4 (**RFC 2131**),
+    /// dan soket TCP (**RFC 9293**), lalu menyambung ke AP dengan batas `WIFI_CONNECT_TIMEOUT_MS`.
     pub fn init(
         wifi_peripheral: WIFI<'d>,
         ssid: &'static str,
@@ -214,7 +253,8 @@ impl<'d> WifiHttpClient<'d> {
         let dhcp_handle = sockets.add(dhcpv4::Socket::new());
         let rx_buf: &'static mut [u8] = Box::leak(vec![0u8; TCP_BUF_SIZE].into_boxed_slice());
         let tx_buf: &'static mut [u8] = Box::leak(vec![0u8; TCP_BUF_SIZE].into_boxed_slice());
-        let tcp_socket = tcp::Socket::new(tcp::SocketBuffer::new(rx_buf), tcp::SocketBuffer::new(tx_buf));
+        let tcp_socket =
+            tcp::Socket::new(tcp::SocketBuffer::new(rx_buf), tcp::SocketBuffer::new(tx_buf));
         let tcp_handle = sockets.add(tcp_socket);
 
         let mut client = Self {
@@ -233,7 +273,7 @@ impl<'d> WifiHttpClient<'d> {
         Some(client)
     }
 
-    /// Melakukan koneksi awal ke Wi-Fi AP dan memproses DHCPv4 dengan batas waktu aman.
+    /// Melakukan koneksi awal ke Wi-Fi AP dan menunggu konfigurasi IPv4 DHCPv4 secara terbatas.
     fn connect_initial(&mut self) {
         emit_wifi_status("connecting", self.ssid);
         let connected = matches!(
@@ -255,7 +295,7 @@ impl<'d> WifiHttpClient<'d> {
         }
     }
 
-    /// Menjaga konektivitas DHCP & antrean paket `smoltcp` tetap segar di dalam loop utama.
+    /// Memproses antrean paket `smoltcp` dan event sewa alamat DHCPv4 (**RFC 2131**).
     pub fn poll_network(&mut self) {
         if !self.controller.is_connected() {
             self.last_ip = None;
@@ -309,7 +349,10 @@ impl<'d> WifiHttpClient<'d> {
         )
     }
 
-    /// Mengirimkan satu `Snapshot` sebagai permintaan **HTTP/1.1 POST** JSON ke server Modul 2.
+    /// Mengirimkan satu `Snapshot` sebagai permintaan **HTTP/1.1 POST** JSON ke Gateway Modul 2.
+    ///
+    /// Mengembalikan `Ok(status_code)` bila server menjawab `2xx` (RFC 9110), atau `Err(HttpSendError)`
+    /// bila Wi-Fi terputus, belum mendapat IP DHCP, timeout, atau server mengembalikan error.
     pub fn post_snapshot(
         &mut self,
         host: &str,
@@ -341,11 +384,9 @@ impl<'d> WifiHttpClient<'d> {
             path,
             device_id,
         };
-        let mut payload = String::new();
-        let _ = write!(payload, "{}", HttpPostRequest { target, snapshot: snap });
-
+        let payload = format_http_payload(target, snap);
         let remote_ip = IpAddress::Ipv4(Ipv4Address::from_octets(octets));
-        let local_port = 49_152u16 + ((snap.cycle as u16) % 10_000);
+        let local_port = ephemeral_port_for(snap.cycle);
 
         {
             let socket = self.sockets.get_mut::<tcp::Socket>(self.tcp_handle);

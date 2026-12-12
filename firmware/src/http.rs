@@ -1,7 +1,12 @@
 //! Pembuat permintaan **HTTP/1.1 POST** dan parser status respons secara murni (*Functional Core*).
 //!
-//! Seluruh fungsi pada modul ini bebas I/O, bebas alokasi *heap* saat menghitung panjang body,
-//! dan memformat payload `Snapshot` melalui `core::fmt::Display`.
+//! Seluruh fungsi pada modul ini bersifat *pure*, imutabel (tanpa variabel `mut` pada logika
+//! domain), bebas I/O, dan memformat payload `Snapshot` melalui `core::fmt::Display`.
+//!
+//! Referensi protokol:
+//! - **RFC 9110** (*HTTP Semantics*) & **RFC 9112** (*HTTP/1.1 Messaging*).
+//! - **RFC 8259** (*The JavaScript Object Notation (JSON) Data Interchange Format*).
+//! - **RFC 791** (*Internet Protocol — IPv4 Dotted-Decimal Notation*).
 
 use core::fmt::{self, Display, Formatter, Write};
 
@@ -20,46 +25,53 @@ pub struct HttpTarget<'a> {
     pub device_id: &'a str,
 }
 
-/// Penghitung panjang byte murni untuk menghitung `Content-Length` tanpa alokasi buffer.
+/// Penghitung panjang byte tanpa alokasi buffer untuk menentukan header `Content-Length`
+/// sesuai syarat panjang pesan tetap **RFC 9112 Section 6.2**.
 struct ByteCounter(usize);
 
 impl Write for ByteCounter {
+    /// Mengakumulasi panjang string UTF-8 yang diformat ke dalam penghitung byte.
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.0 += s.len();
         Ok(())
     }
 }
 
-/// Menghitung jumlah byte hasil serialisasi objek `Display` secara murni.
+/// Menghitung jumlah byte hasil serialisasi objek `Display` secara murni tanpa alokasi *heap*.
+///
+/// Digunakan oleh `HttpPostRequest::fmt` untuk menentukan nilai header `Content-Length`
+/// secara eksak sebelum menulis header dan body JSON (RFC 9110 Section 8.6).
 pub fn encoded_len<T: Display>(value: &T) -> usize {
     let mut counter = ByteCounter(0);
     let _ = write!(counter, "{value}");
     counter.0
 }
 
-/// Mem-parsing string alamat IPv4 desimal bertitik (`"a.b.c.d"`) menjadi `[u8; 4]` secara murni.
+/// Mem-parsing string alamat IPv4 desimal bertitik (`"a.b.c.d"`) menjadi `[u8; 4]` secara
+/// murni tanpa `mut` menggunakan dekonstruksi `split_once('.')`.
+///
+/// Mengembalikan `None` apabila jumlah oktet bukan 4 (kurang dari 3 titik atau ada titik
+/// tambahan pada oktet keempat) atau ada oktet di luar rentang `0..=255` (Referensi: **RFC 791**).
 pub fn parse_ipv4(text: &str) -> Option<[u8; 4]> {
-    let trimmed = text.trim();
-    let mut octets = [0u8; 4];
-    let mut count = 0usize;
-
-    for part in trimmed.split('.') {
-        if count >= 4 {
-            return None;
-        }
-        octets[count] = part.parse::<u8>().ok()?;
-        count += 1;
-    }
-
-    (count == 4).then_some(octets)
+    let (a, rest) = text.trim().split_once('.')?;
+    let (b, rest) = rest.split_once('.')?;
+    let (c, d) = rest.split_once('.')?;
+    Some([
+        a.parse::<u8>().ok()?,
+        b.parse::<u8>().ok()?,
+        c.parse::<u8>().ok()?,
+        d.parse::<u8>().ok()?,
+    ])
 }
 
-/// Mem-parsing string nomor port TCP (`"1".."65535"`) menjadi `u16` non-nol secara murni.
+/// Mem-parsing string nomor port TCP (`"1".."65535"`) menjadi `u16` non-nol secara murni
+/// (Referensi: **RFC 9293** Transmission Control Protocol).
 pub fn parse_port(text: &str) -> Option<u16> {
     text.trim().parse::<u16>().ok().filter(|&p| p > 0)
 }
 
-/// Mem-parsing baris status awal respons HTTP (`"HTTP/1.1 200 OK\r\n..."`) menjadi kode status `u16`.
+/// Mem-parsing baris status awal respons HTTP (`"HTTP/1.1 200 OK\r\n..."`) menjadi kode
+/// status numerik `u16` secara murni (Referensi: **RFC 9112 Section 4**, *Status Line*).
 pub fn parse_http_status(response: &[u8]) -> Option<u16> {
     let text = core::str::from_utf8(response).ok()?;
     let first_line = text.lines().next()?;
@@ -67,7 +79,8 @@ pub fn parse_http_status(response: &[u8]) -> Option<u16> {
     status_token.parse::<u16>().ok()
 }
 
-/// Mengembalikan `true` apabila kode status HTTP menandakan keberhasilan (`200..=299`).
+/// Mengembalikan `true` apabila kode status HTTP menandakan keberhasilan kelas `2xx`
+/// (`200..=299`, Referensi: **RFC 9110 Section 15.3**, *Successful 2xx*).
 pub fn is_http_success(status_code: u16) -> bool {
     (200..300).contains(&status_code)
 }
@@ -81,7 +94,8 @@ pub struct HttpPostRequest<'a> {
 }
 
 impl Display for HttpPostRequest<'_> {
-    /// Memformat permintaan HTTP/1.1 POST lengkap beserta `Content-Length` akurat tanpa I/O.
+    /// Memformat permintaan HTTP/1.1 POST lengkap beserta `Content-Length` akurat tanpa I/O
+    /// sesuai struktur pesan **RFC 9112**.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let content_length = encoded_len(self.snapshot);
         write!(

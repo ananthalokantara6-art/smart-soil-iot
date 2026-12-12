@@ -68,15 +68,25 @@ struct SoilSensorRig<'d> {
 
 /// Kumpulan pin dan peripheral yang dialokasikan khusus untuk kelima sensor tanah.
 struct SensorPins<'d> {
+    /// Unit ADC1 bersama untuk sensor Soil Moisture, pH, dan TDS/EC.
     adc1: ADC1<'d>,
+    /// Pin analog Soil Moisture `SEN0308` (`D34`).
     moisture_gpio34: GPIO34<'d>,
+    /// Pin analog pH tanah `DMS` (`D35`).
     ph_gpio35: GPIO35<'d>,
+    /// Pin analog `Gravity TDS/EC SEN0244` (`D32`).
     tds_gpio32: GPIO32<'d>,
+    /// Pin 1-Wire suhu tanah `DS18B20` (`D4`).
     temp_gpio4: GPIO4<'d>,
+    /// Peripheral `UART2` untuk komunikasi serial NPK (`9600 bps`).
     uart2: UART2<'d>,
+    /// Pin RX2 penerima data serial sensor NPK (`D16`).
     npk_rx_gpio16: GPIO16<'d>,
+    /// Pin TX2 pasangan UART2 (`D17`).
     npk_tx_gpio17: GPIO17<'d>,
+    /// Pin kontrol aktif-LOW modul DMS pH (`D13`).
     dms_gpio13: GPIO13<'d>,
+    /// Pin LED biru built-in indikator siklus ukur pH (`D2`).
     led_gpio2: GPIO2<'d>,
 }
 
