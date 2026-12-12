@@ -156,3 +156,25 @@ pub fn emit_progress(cycle: u32, elapsed_s: u32, total_s: u32) {
 pub fn emit_snapshot(snap: &Snapshot) {
     println!("{snap}");
 }
+
+/// Memancarkan status konektivitas Wi-Fi sebagai satu baris NDJSON ke monitor serial.
+pub fn emit_wifi_status(status: &str, detail: &str) {
+    println!(
+        "{{\"type\":\"wifi\",\"status\":\"{}\",\"detail\":\"{}\"}}",
+        status, detail
+    );
+}
+
+/// Memancarkan hasil pengiriman HTTP POST ke Gateway Modul 2 sebagai satu baris NDJSON.
+pub fn emit_http_status(cycle: u32, status: &str, code: Option<u16>, detail: &str) {
+    match code {
+        Some(c) => println!(
+            "{{\"type\":\"http\",\"cycle\":{},\"status\":\"{}\",\"code\":{},\"detail\":\"{}\"}}",
+            cycle, status, c, detail
+        ),
+        None => println!(
+            "{{\"type\":\"http\",\"cycle\":{},\"status\":\"{}\",\"code\":null,\"detail\":\"{}\"}}",
+            cycle, status, detail
+        ),
+    }
+}
