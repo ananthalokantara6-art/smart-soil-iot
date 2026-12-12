@@ -16,12 +16,12 @@ use m4_analytics::ThresholdAnalyzer;
 use m5_expert::catalog::InMemoryPlantCatalog;
 use m5_expert::knowledge_base::{InMemoryRuleRepository, KnowledgeBaseRuleEvaluator};
 use serde::{Deserialize, Serialize};
-use soil_contracts::mock::FakeSensorGenerator;
+use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{
     Alert, AlertLevel, AlertSink, Analyzer, DeviceId, GrowthStage, Parameter, PlantCatalog,
     PlantId, PlantProfile, PlotId, Priority, Provenance, QualityFlag, ReadingSource,
     Recommendation, RiskKind, RiskLevel, RiskScore, RuleCondition, RuleEvaluator, RuleRepository,
-    TreatmentRule, TrendDirection, UserId,
+    SoilReading, TreatmentRule, TrendDirection, UserId,
 };
 use std::sync::Arc;
 
@@ -529,6 +529,116 @@ fn plot(name: &str, ha: f64, plant: &str) -> PlotMeta {
     .expect("data demo valid")
 }
 
+/// Noise kecil deterministik dalam rentang [-1.0, 1.0] agar sensor tidak patah-patah tajam.
+fn sensor_jitter(seed_no: u64, ts_secs: i64, channel: u64) -> f32 {
+    let mut x = (ts_secs as u64)
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(seed_no.wrapping_mul(1442695040888963407))
+        .wrapping_add(channel.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    let unit = ((x >> 40) as f32) / ((1u32 << 24) as f32);
+    unit * 2.0 - 1.0
+}
+
+/// Menghasilkan pembacaan tanah gambut yang halus dan realistis secara fisika:
+/// perubahan kelembapan/suhu mengikuti siklus harian, hujan mingguan, dan musim tahunan,
+/// sementara pH, EC, dan NPK berubah perlahan seperti sensor lapangan asli.
+fn realistic_soil_reading(
+    device_id: DeviceId,
+    plot_id: PlotId,
+    ts: DateTime<Utc>,
+    seed_no: u64,
+    moisture_shift: f32,
+) -> SoilReading {
+    let t_hours = ts.timestamp() as f64 / 3600.0;
+    let t_days = t_hours / 24.0;
+    let phase = (seed_no as f64) * 1.15;
+    let tau = std::f64::consts::TAU;
+
+    // Jam lokal WITA (UTC+8) agar puncak suhu siang di sekitar 14:00 & terdingin 05:00
+    let local_hour = (t_hours + 8.0).rem_euclid(24.0);
+    let sun_cycle = (tau * (local_hour - 8.0) / 24.0).sin() as f32;
+
+    // Siklus cuaca mingguan (hujan / kering) & musiman (365 hari)
+    let rain_wave = (tau * (t_days + phase) / 5.5).sin() as f32 * 4.5
+        + (tau * (t_days + phase * 0.6) / 13.0).cos() as f32 * 3.5;
+    let seasonal = (tau * (t_days + phase * 3.0) / 365.0).sin() as f32 * 7.5;
+
+    let ts_s = ts.timestamp();
+    let j_m = sensor_jitter(seed_no, ts_s, 1) * 0.45;
+    let j_t = sensor_jitter(seed_no, ts_s, 2) * 0.12;
+    let j_ph = sensor_jitter(seed_no, ts_s, 3) * 0.02;
+    let j_ec = sensor_jitter(seed_no, ts_s, 4) * 0.015;
+    let j_npk = sensor_jitter(seed_no, ts_s, 5) * 0.35;
+
+    // Kelembapan turun perlahan saat siang terik, naik saat malam/hujan
+    let moisture_pct =
+        (62.0 + moisture_shift + seasonal + rain_wave - sun_cycle * 3.2 + j_m).clamp(25.0, 95.0);
+
+    // Suhu tanah: hangat siang (~28.8°C), sejuk subuh (~25.4°C)
+    let temp_offset = if seed_no.is_multiple_of(2) { -0.4 } else { 0.3 };
+    let temperature_c =
+        (27.1 + temp_offset + sun_cycle * 1.6 - seasonal * 0.08 + j_t).clamp(22.0, 35.5);
+
+    // pH gambut sangat stabil per jam, bergeser perlahan per minggu/musim
+    let ph_base = if seed_no.is_multiple_of(2) {
+        4.25
+    } else {
+        4.05
+    };
+    let ph = (ph_base
+        + (tau * (t_days + phase) / 45.0).cos() as f32 * 0.18
+        + (tau * t_days / 180.0).sin() as f32 * 0.12
+        + j_ph)
+        .clamp(3.3, 6.2);
+
+    // EC tanah stabil, sedikit encer saat kelembapan naik
+    let ec_base = if seed_no.is_multiple_of(2) {
+        0.62
+    } else {
+        0.56
+    };
+    let ec_ms_cm = (ec_base + (tau * (t_days + phase) / 30.0).sin() as f32 * 0.09
+        - (moisture_pct - 65.0) * 0.0025
+        + j_ec)
+        .clamp(0.20, 2.60);
+
+    // NPK berubah perlahan (siklus pemupukan ~28 hari)
+    let npk_base = if seed_no.is_multiple_of(2) {
+        54.0
+    } else {
+        51.0
+    };
+    let npk_pct = (npk_base
+        + (tau * (t_days + phase) / 28.0).sin() as f32 * 6.5
+        + (tau * t_days / 90.0).cos() as f32 * 3.0
+        + j_npk)
+        .clamp(18.0, 88.0);
+
+    let npk_category = if npk_pct < 33.3 {
+        NutrientCategory::TooLittle
+    } else if npk_pct <= 66.6 {
+        NutrientCategory::Ideal
+    } else {
+        NutrientCategory::TooMuch
+    };
+
+    SoilReading {
+        device_id,
+        plot_id,
+        ts,
+        moisture_pct,
+        temperature_c,
+        npk_pct,
+        npk_category,
+        ph,
+        ec_ms_cm,
+        quality: QualityFlag::Good,
+    }
+}
+
 async fn seed(
     platform: &OrmPlatform,
     device: DeviceId,
@@ -537,23 +647,23 @@ async fn seed(
     moisture_shift: f32,
     silent_minutes: i64,
 ) {
-    let mut generator = FakeSensorGenerator::new(seed);
     let now = Utc::now();
+    let mut batch = Vec::with_capacity(290);
     for i in (silent_minutes / 10..=288).rev() {
         let ts = now - Duration::minutes(i * 10);
-        let mut r = generator.reading(device, plot_id, ts);
-        r.moisture_pct += moisture_shift + 6.0 * ((i as f32) / 20.0).sin();
+        let mut r = realistic_soil_reading(device, plot_id, ts, seed, moisture_shift);
         if i > 0 && i % 40 == 0 {
             r.quality = QualityFlag::Suspect;
         }
         if i > 0 && i % 97 == 0 {
             r.quality = QualityFlag::Bad;
         }
-        platform
-            .ingest_checked(r)
-            .await
-            .expect("gagal menyimpan data sensor demo");
+        batch.push(r);
     }
+    platform
+        .ingest_many_checked(batch)
+        .await
+        .expect("gagal menyimpan data sensor demo");
 }
 
 fn alert(plot_id: PlotId, level: AlertLevel, message: &str, minutes_ago: i64) -> Alert {
@@ -601,19 +711,70 @@ async fn backfill_to_now(
         None => now - Duration::hours(24),
     };
 
-    let mut generator = FakeSensorGenerator::new(seed_no + 50);
     let mut cursor = start_from + Duration::minutes(10);
-    let mut step: u64 = 0;
+    let mut batch = Vec::new();
     while cursor <= now {
-        step = step.wrapping_add(1);
-        let mut r = generator.reading(device, plot_id, cursor);
-        let wave = 6.0 * ((step as f32) / 12.0).sin();
-        r.moisture_pct = (r.moisture_pct + shift + wave).clamp(10.0, 98.0);
-        if let Err(err) = platform.ingest_checked(r).await {
-            eprintln!("Gagal backfill data untuk {device}: {err}");
-            break;
-        }
+        batch.push(realistic_soil_reading(
+            device, plot_id, cursor, seed_no, shift,
+        ));
         cursor += Duration::minutes(10);
+    }
+    if let Err(err) = platform.ingest_many_checked(batch).await {
+        eprintln!("Gagal backfill data untuk {device}: {err}");
+    }
+}
+
+/// Isi riwayat historis 1 tahun ke belakang (365 → 3 hari lalu) bila belum tersedia,
+/// agar preset 7 Hari, 30 Hari, 90 Hari, dan 1 Tahun menampilkan pola naik-turun penuh.
+async fn backfill_history_year(
+    platform: &OrmPlatform,
+    device: DeviceId,
+    plot_id: PlotId,
+    seed_no: u64,
+    shift: f32,
+) -> usize {
+    let now = Utc::now();
+    let older = platform
+        .window_for_device(&device, now - Duration::days(366), now - Duration::days(30))
+        .await
+        .unwrap_or_default();
+    if older.len() >= 20 {
+        return 0;
+    }
+
+    let mut batch = Vec::with_capacity(920);
+    let mut push_point = |ts: DateTime<Utc>, idx: usize| {
+        let mut r = realistic_soil_reading(device, plot_id, ts, seed_no, shift);
+        if idx > 0 && idx.is_multiple_of(67) {
+            r.quality = QualityFlag::Suspect;
+        }
+        batch.push(r);
+    };
+
+    let mut idx = 0usize;
+    // 365 hari lalu -> 31 hari lalu: tiap 12 jam (~668 titik)
+    let mut cursor = now - Duration::days(365);
+    let mid_cut = now - Duration::days(30);
+    while cursor < mid_cut {
+        push_point(cursor, idx);
+        idx += 1;
+        cursor += Duration::hours(12);
+    }
+
+    // 30 hari lalu -> 3 hari lalu: tiap 3 jam (~216 titik)
+    let recent_cut = now - Duration::days(2) - Duration::hours(3);
+    while cursor <= recent_cut {
+        push_point(cursor, idx);
+        idx += 1;
+        cursor += Duration::hours(3);
+    }
+
+    match platform.ingest_many_checked(batch).await {
+        Ok(n) => n,
+        Err(err) => {
+            eprintln!("Gagal mengisi riwayat 1 tahun untuk {device}: {err}");
+            0
+        }
     }
 }
 
@@ -626,24 +787,14 @@ fn spawn_live_simulator(
         return;
     }
     tokio::spawn(async move {
-        let mut nodes: Vec<(DeviceId, PlotId, FakeSensorGenerator, f32)> = targets
-            .into_iter()
-            .map(|(dev, pid, seed_no, shift)| {
-                (dev, pid, FakeSensorGenerator::new(seed_no + 100), shift)
-            })
-            .collect();
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        let mut step: u64 = 0;
         loop {
             ticker.tick().await;
-            step = step.wrapping_add(1);
             let now = Utc::now();
-            for (device, plot_id, generator, shift) in &mut nodes {
-                let mut r = generator.reading(*device, *plot_id, now);
-                let wave = 6.0 * ((step as f32) / 12.0).sin();
-                r.moisture_pct = (r.moisture_pct + *shift + wave).clamp(10.0, 98.0);
+            for (device, plot_id, seed_no, shift) in &targets {
+                let r = realistic_soil_reading(*device, *plot_id, now, *seed_no, *shift);
                 if let Err(err) = platform.ingest_checked(r).await {
                     eprintln!("Gagal menyimpan pembacaan live untuk {device}: {err}");
                 }
@@ -654,26 +805,37 @@ fn spawn_live_simulator(
 
 #[tokio::main]
 async fn main() {
-    let (platform, is_in_memory) = match std::env::var("DATABASE_URL") {
-        Ok(url) if !url.trim().is_empty() => {
-            println!("Menghubungkan ke database ORM (mode live): {url}");
-            (
-                Arc::new(OrmPlatform::connect(&url).await.expect("buka database")),
-                false,
-            )
-        }
-        _ => {
-            println!("DATABASE_URL belum disetel, memakai ORM in-memory (sqlite::memory:)");
-            (
-                Arc::new(OrmPlatform::open_in_memory().await.expect("buka database")),
-                true,
-            )
+    let args: Vec<String> = std::env::args().collect();
+    let force_demo_memory = args.iter().any(|arg| arg == "--demo");
+    let force_seed = args.iter().any(|arg| arg == "--seed");
+    let force_live = args.iter().any(|arg| arg == "--live");
+    let disable_live = args.iter().any(|arg| arg == "--no-live");
+
+    let (platform, is_in_memory) = if force_demo_memory {
+        println!("Mode demo in-memory (--demo): data dummy terpisah dari database asli.");
+        (
+            Arc::new(OrmPlatform::open_in_memory().await.expect("buka database")),
+            true,
+        )
+    } else {
+        match std::env::var("DATABASE_URL") {
+            Ok(url) if !url.trim().is_empty() => {
+                println!("Menghubungkan ke database ORM (mode data asli): {url}");
+                (
+                    Arc::new(OrmPlatform::connect(&url).await.expect("buka database")),
+                    false,
+                )
+            }
+            _ => {
+                println!("DATABASE_URL belum disetel, memakai ORM in-memory (data dummy terpisah dari database asli)");
+                (
+                    Arc::new(OrmPlatform::open_in_memory().await.expect("buka database")),
+                    true,
+                )
+            }
         }
     };
 
-    let args: Vec<String> = std::env::args().collect();
-    let force_seed = args.iter().any(|arg| arg == "--seed");
-    let disable_live = args.iter().any(|arg| arg == "--no-live");
     let live_secs: u64 = std::env::var("DEMO_LIVE_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -704,7 +866,7 @@ async fn main() {
                 &b,
                 device_b,
                 2,
-                22.0,
+                6.0,
                 0,
                 "Node Sensor Gambut Blok B",
                 "ESP32-GAMBUT-02",
@@ -752,6 +914,7 @@ async fn main() {
                 .expect("simpan perangkat");
 
             seed(&platform, device, plot_meta.plot_id, seed_no, shift, silent).await;
+            backfill_history_year(&platform, device, plot_meta.plot_id, seed_no, shift).await;
             live_targets.push((device, plot_meta.plot_id, seed_no, shift));
         }
         for al in [
@@ -776,19 +939,29 @@ async fn main() {
         ] {
             platform.raise(al).await.expect("simpan alert");
         }
-    } else if !disable_live {
+    } else if force_live && !disable_live {
         let existing_devices = platform
             .list_devices()
             .await
             .expect("ambil daftar perangkat");
+        let mut total_hist = 0usize;
         for (idx, dev) in existing_devices.into_iter().enumerate() {
             if let Some(pid) = dev.plot_id {
-                let shift = if idx % 2 == 1 { 22.0 } else { 0.0 };
+                let shift = if idx % 2 == 1 { 6.0 } else { 0.0 };
                 let seed_no = (idx as u64) + 1;
+                total_hist +=
+                    backfill_history_year(&platform, dev.device_id, pid, seed_no, shift).await;
                 backfill_to_now(&platform, dev.device_id, pid, seed_no, shift).await;
                 live_targets.push((dev.device_id, pid, seed_no, shift));
             }
         }
+        if total_hist > 0 {
+            println!("Riwayat historis 1 tahun ditambahkan ({total_hist} titik data).");
+        }
+    } else {
+        println!(
+            "Mode database asli aktif: tidak menyuntikkan data dummy (pakai --demo untuk mode dummy terpisah)."
+        );
     }
 
     if !disable_live && !live_targets.is_empty() {

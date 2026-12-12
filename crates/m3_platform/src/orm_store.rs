@@ -212,6 +212,48 @@ impl OrmPlatform {
         }
     }
 
+    /// Simpan banyak pembacaan sekaligus (per batch 200) setelah divalidasi; duplikat dilewati.
+    pub async fn ingest_many_checked(&self, readings: Vec<SoilReading>) -> Result<usize> {
+        if readings.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now();
+        let mut models = Vec::with_capacity(readings.len());
+        for r in readings {
+            validate_reading(&r)?;
+            validate_integrity(&r, now)?;
+            models.push(reading::ActiveModel {
+                device_id: Set(r.device_id.to_string()),
+                ts_ms: Set(r.ts.timestamp_millis()),
+                plot_id: Set(r.plot_id.to_string()),
+                moisture: Set(f64::from(r.moisture_pct)),
+                temperature: Set(f64::from(r.temperature_c)),
+                ph: Set(f64::from(r.ph)),
+                ec: Set(f64::from(r.ec_ms_cm)),
+                quality: Set(quality_text(r.quality).to_string()),
+                npk_pct: Set(f64::from(r.npk_pct)),
+                npk_category: Set(nutrient_text(r.npk_category).to_string()),
+            });
+        }
+
+        let total = models.len();
+        for chunk in models.chunks(200) {
+            let res = reading::Entity::insert_many(chunk.to_vec())
+                .on_conflict(
+                    OnConflict::columns([reading::Column::DeviceId, reading::Column::TsMs])
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&self.db)
+                .await;
+            match res {
+                Ok(_) | Err(DbErr::RecordNotInserted) => {}
+                Err(err) => return Err(db_err(err)),
+            }
+        }
+        Ok(total)
+    }
+
     pub async fn register_plot(&self, meta: PlotMeta) -> Result<()> {
         let model = plot::ActiveModel {
             plot_id: Set(meta.plot_id.to_string()),

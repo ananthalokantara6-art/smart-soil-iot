@@ -137,6 +137,24 @@ async fn dashboard_and_assets_are_served() {
     assert!(body.contains("Smart Soil IoT"));
     assert_eq!(call(addr, "GET", "/style.css", &[], "").await.0, 200);
     assert_eq!(call(addr, "GET", "/script.js", &[], "").await.0, 200);
+    for path in [
+        "/css/tokens.css",
+        "/css/components.css",
+        "/css/layout.css",
+        "/css/modules.css",
+        "/js/constants.js",
+        "/js/pure.js",
+        "/js/api.js",
+        "/js/charts.js",
+        "/js/expert.js",
+    ] {
+        assert_eq!(
+            call(addr, "GET", path, &[], "").await.0,
+            200,
+            "gagal {path}"
+        );
+    }
+    assert_eq!(call(addr, "GET", "/js/tidak-ada.js", &[], "").await.0, 404);
 }
 
 #[tokio::test]

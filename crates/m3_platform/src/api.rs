@@ -24,6 +24,17 @@ const DASHBOARD_HTML: &str = include_str!("../../../web/index.html");
 const DASHBOARD_CSS: &str = include_str!("../../../web/style.css");
 const DASHBOARD_JS: &str = include_str!("../../../web/script.js");
 
+const CSS_TOKENS: &str = include_str!("../../../web/css/tokens.css");
+const CSS_COMPONENTS: &str = include_str!("../../../web/css/components.css");
+const CSS_LAYOUT: &str = include_str!("../../../web/css/layout.css");
+const CSS_MODULES: &str = include_str!("../../../web/css/modules.css");
+
+const JS_CONSTANTS: &str = include_str!("../../../web/js/constants.js");
+const JS_PURE: &str = include_str!("../../../web/js/pure.js");
+const JS_API: &str = include_str!("../../../web/js/api.js");
+const JS_CHARTS: &str = include_str!("../../../web/js/charts.js");
+const JS_EXPERT: &str = include_str!("../../../web/js/expert.js");
+
 const DEFAULT_EXPECTED_SECS: i64 = 600;
 const MAX_RANGE_HOURS: i64 = 24 * 366;
 const DEFAULT_RANGE_HOURS: i64 = 24;
@@ -66,6 +77,8 @@ pub fn router_with_analyzer(
         .route("/", get(dashboard))
         .route("/style.css", get(style_css))
         .route("/script.js", get(script_js))
+        .route("/css/{file}", get(css_module))
+        .route("/js/{file}", get(js_module))
         .route("/api/v1/overview", get(overview))
         .route("/api/v1/plots", get(list_plots).post(create_plot))
         .route("/api/v1/devices", get(list_devices))
@@ -136,6 +149,33 @@ async fn script_js() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         DASHBOARD_JS,
     )
+}
+
+async fn css_module(Path(file): Path<String>) -> Response {
+    let content = match file.as_str() {
+        "tokens.css" => CSS_TOKENS,
+        "components.css" => CSS_COMPONENTS,
+        "layout.css" => CSS_LAYOUT,
+        "modules.css" => CSS_MODULES,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], content).into_response()
+}
+
+async fn js_module(Path(file): Path<String>) -> Response {
+    let content = match file.as_str() {
+        "constants.js" => JS_CONSTANTS,
+        "pure.js" => JS_PURE,
+        "api.js" => JS_API,
+        "charts.js" => JS_CHARTS,
+        "expert.js" => JS_EXPERT,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        content,
+    )
+        .into_response()
 }
 
 async fn list_plots(State(s): State<AppState>) -> ApiResult<Vec<PlotMeta>> {
