@@ -107,9 +107,12 @@ impl<'d> SoilSensorRig<'d> {
         let temperature = Ds18b20Sensor::new(pins.temp_gpio4);
 
         // 3. NPK Serial (D16 / UART2 9600 bps)
-        let npk = Uart::new(pins.uart2, UartConfig::default().with_baudrate(NPK_BAUDRATE))
-            .ok()
-            .map(|uart| NpkSensor::new(uart.with_rx(pins.npk_rx_gpio16).with_tx(pins.npk_tx_gpio17)));
+        let npk = Uart::new(
+            pins.uart2,
+            UartConfig::default().with_baudrate(NPK_BAUDRATE),
+        )
+        .ok()
+        .map(|uart| NpkSensor::new(uart.with_rx(pins.npk_rx_gpio16).with_tx(pins.npk_tx_gpio17)));
 
         // 4. pH Tanah + Modul DMS (D35 sinyal, D13 kontrol aktif-LOW, D2 LED indikator)
         let dms_out = Output::new(pins.dms_gpio13, Level::High, OutputConfig::default());

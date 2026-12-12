@@ -73,7 +73,11 @@ fn fmt_moisture(f: &mut Formatter<'_>, cycle: u32, m: MoistureReading) -> fmt::R
 fn fmt_temperature(f: &mut Formatter<'_>, temp: Option<TemperatureReading>) -> fmt::Result {
     match temp {
         Some(t) if t.celsius.is_finite() => {
-            write!(f, "\"temperature\":{{\"status\":\"ok\",\"c\":{:.2}}},", t.celsius)
+            write!(
+                f,
+                "\"temperature\":{{\"status\":\"ok\",\"c\":{:.2}}},",
+                t.celsius
+            )
         }
         _ => write!(f, "\"temperature\":{{\"status\":\"error\",\"c\":null}},"),
     }

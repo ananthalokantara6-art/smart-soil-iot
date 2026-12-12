@@ -142,12 +142,8 @@ impl Device for SmoltcpWifiDevice {
 
 /// Membuat `Waker` tanpa-aksi (*noop*) untuk polling *bounded* pada `Future` koneksi Wi-Fi.
 fn noop_waker() -> Waker {
-    const VTABLE: RawWakerVTable = RawWakerVTable::new(
-        |ptr| RawWaker::new(ptr, &VTABLE),
-        |_| {},
-        |_| {},
-        |_| {},
-    );
+    const VTABLE: RawWakerVTable =
+        RawWakerVTable::new(|ptr| RawWaker::new(ptr, &VTABLE), |_| {}, |_| {}, |_| {});
     // SAFETY: VTABLE tidak mendereferensi pointer null dan semua callback bebas efek samping.
     unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
 }
@@ -187,7 +183,14 @@ fn ephemeral_port_for(cycle: u32) -> u16 {
 /// `HttpPostRequest::fmt`.
 fn format_http_payload(target: HttpTarget<'_>, snap: &Snapshot) -> String {
     let mut payload = String::new();
-    let _ = write!(payload, "{}", HttpPostRequest { target, snapshot: snap });
+    let _ = write!(
+        payload,
+        "{}",
+        HttpPostRequest {
+            target,
+            snapshot: snap
+        }
+    );
     payload
 }
 
@@ -229,7 +232,8 @@ impl<'d> WifiHttpClient<'d> {
         password: &'static str,
         seed: u64,
     ) -> Option<Self> {
-        let mut controller = WifiController::new(wifi_peripheral, ControllerConfig::default()).ok()?;
+        let mut controller =
+            WifiController::new(wifi_peripheral, ControllerConfig::default()).ok()?;
         let sta_iface = Interface::station();
         let mac = sta_iface.mac_address();
 
@@ -253,8 +257,10 @@ impl<'d> WifiHttpClient<'d> {
         let dhcp_handle = sockets.add(dhcpv4::Socket::new());
         let rx_buf: &'static mut [u8] = Box::leak(vec![0u8; TCP_BUF_SIZE].into_boxed_slice());
         let tx_buf: &'static mut [u8] = Box::leak(vec![0u8; TCP_BUF_SIZE].into_boxed_slice());
-        let tcp_socket =
-            tcp::Socket::new(tcp::SocketBuffer::new(rx_buf), tcp::SocketBuffer::new(tx_buf));
+        let tcp_socket = tcp::Socket::new(
+            tcp::SocketBuffer::new(rx_buf),
+            tcp::SocketBuffer::new(tx_buf),
+        );
         let tcp_handle = sockets.add(tcp_socket);
 
         let mut client = Self {
