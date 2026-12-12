@@ -11,9 +11,9 @@ Status: `todo` / `partial` / `done`.
 | M2-01 | M2 | Perangkat tak dikenal ditolak | `m2_gateway::tests::unknown_device_is_rejected` | done |
 | M2-02 | M2 | Buffering offline dan kirim ulang | - | todo |
 | M2-03 | M2 | Autentikasi dan RBAC | - | todo |
-| M3-01 | M3 | Ingest lalu query jendela waktu | `m3_platform::tests` | done |
-| M3-02 | M3 | REST API dan dashboard | - | partial |
-| M3-03 | M3 | Riwayat peringatan | `m3_platform::tests::alerts_are_stored` | done |
+| M3-01 | M3 | Ingest lalu query jendela waktu | `m3_platform::store::tests::ingest_then_query_window`, `m3_platform::api::tests::post_reading_then_read_latest_and_reject_duplicate` | done |
+| M3-02 | M3 | REST API, agregasi time-series, kesehatan sensor, dan dashboard web modular | `m3_platform::api::tests::*`, `m3_platform::aggregate::tests::*`, `m3_platform::overview::tests::*`, `m3_platform::devices::tests::*`, `m3_platform::plots::tests::*` | done |
+| M3-03 | M3 | Riwayat peringatan, filter, dan deduplikasi | `m3_platform::store::tests::alerts_are_stored`, `m3_platform::alerts::tests::*`, `m3_platform::api::tests::alerts_can_be_filtered_and_deduplicated` | done |
 | M4-01 | M4 | Skor risiko waterlogging dan kekeringan | `m4_analytics::tests`, `analytics::anomaly::tests`, `integration_tests::scenario_critical_*` | done |
 | M4-02 | M4 | Confidence dan provenance pada hasil | `m4_analytics::tests::result_has_provenance_and_confidence` | done |
 | M4-03 | M4 | Deteksi anomali pH dan EC | `analytics::anomaly::tests::sudden_ph_drop_is_acid_shock`, `high_ec_is_salinity_stress`, `integration_tests::scenario_chemical_anomaly_detects_acid_shock_and_salinity` | done |
