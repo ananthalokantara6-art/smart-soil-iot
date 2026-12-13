@@ -6,6 +6,8 @@ use soil_contracts::{
     Anomaly, Confidence, Parameter, ReadingWindow, RiskKind, RiskLevel, RiskScore,
 };
 
+use crate::analytics::{ordered_finite_series, sort_by_key_pure};
+
 type Series = Vec<(DateTime<Utc>, f32)>;
 
 // ---------- validasi domain fisik ----------
@@ -25,12 +27,10 @@ pub struct WaterloggingConfig {
 }
 
 impl Default for WaterloggingConfig {
-    /// Ambang bawaan genangan lahan gambut: kelembapan >= 85% VWC selama >= 30 menit.
+    /// Ambang bawaan genangan: kelembapan >= 85% volume selama >= 30 menit.
     ///
-    /// Referensi:
-    /// - Agus & Subiksa (2008), *Lahan Gambut: Potensi untuk Pertanian dan Aspek Lingkungan*
-    ///   (Balittanah & ICRAF): kondisi jenuh air berkepanjangan (> 80–85% VWC) memicu
-    ///   hipoksia akar; durasi 30 menit menyaring lonjakan sesaat (*transient spike*) sensor.
+    /// - 85%: Sajarwan dkk. (2021), J. Trop. Soils 26(1): kadar air jenuh gambut 79.9-87.9%.
+    /// - 30 menit: ketetapan tim. Dasar konsep lama genangan: Zhang dkk. (2025).
     fn default() -> Self {
         Self {
             moisture_threshold_pct: 85.0,
@@ -48,13 +48,10 @@ pub struct AcidShockConfig {
 }
 
 impl Default for AcidShockConfig {
-    /// Ambang bawaan *acid shock*: penurunan pH >= 0.8 dalam <= 60 menit.
+    /// Ambang bawaan perubahan pH mendadak: >= 0.8 dalam <= 60 menit.
     ///
-    /// Referensi:
-    /// - Brady & Weil (2016), *The Nature and Properties of Soils* (15th ed.): karena skala pH
-    ///   bersifat logaritmik (penurunan 1.0 pH = kenaikan 10x konsentrasi ion H⁺), penurunan
-    ///   mendadak >= 0.8 unit dalam 1 jam mengindikasikan oksidasi pirit/infiltrasi asam kuat
-    ///   atau kesalahan kalibrasi/kontaminasi pupuk.
+    /// Angka 0.8 dan 60 menit ketetapan tim. Dasar konsep daya sangga dan skala log pH:
+    /// Khaleel & Anderson (2025), Soil pH.
     fn default() -> Self {
         Self {
             min_drop: 0.8,
@@ -72,10 +69,8 @@ pub struct SalinityConfig {
 impl Default for SalinityConfig {
     /// Ambang bawaan stres salinitas: EC > 2.0 mS/cm pada minimal 2 sampel berturut-turut.
     ///
-    /// Referensi:
-    /// - Ayers & Westcot (1985), *Water Quality for Agriculture*, FAO Irrigation and Drainage
-    ///   Paper No. 29 (Rev. 1) & USDA Salinity Laboratory Staff (1954), *Agriculture Handbook No. 60*:
-    ///   EC > 2.0 mS/cm mulai menimbulkan hambatan osmotik pada tanaman sensitif hingga moderat.
+    /// - 2.0 mS/cm: El-Ramady dkk. (2024), Soil Systems 8(1):11 (jagung, ECe).
+    /// - 2 sampel: ketetapan tim. Dasar konsep konfirmasi beruntun: Souza dkk. (2026).
     fn default() -> Self {
         Self {
             ec_threshold_ms_cm: 2.0,
@@ -86,19 +81,10 @@ impl Default for SalinityConfig {
 
 // ---------- helper ----------
 
-/// Deret satu parameter dari `ReadingWindow`: hanya data usable, nilai finite, dan terurut waktu.
-///
-/// Nilai non-finite dibuang lewat `.filter(...)`, lalu `Vec` lokal diurutkan dengan
-/// `sort_by_key` (*stable sort* bawaan Rust sehingga urutan asli untuk timestamp yang sama
-/// tetap terjaga tanpa perlu `BTreeMap` maupun dua kali `.into_iter()`).
+/// Deret satu parameter dari `ReadingWindow`: hanya data usable, nilai finite, dan terurut waktu
+/// secara murni fungsional lewat `analytics::ordered_finite_series` (tanpa `mut` dan tanpa `BTreeMap`).
 fn series_of(window: &ReadingWindow, p: Parameter) -> Series {
-    let mut series: Series = window
-        .series(p)
-        .into_iter()
-        .filter(|(_, v)| v.is_finite())
-        .collect();
-    series.sort_by_key(|&(ts, _)| ts);
-    series
+    ordered_finite_series(window, p)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -109,45 +95,21 @@ struct Run {
     peak: f32,
 }
 
-/// Memperpanjang rentetan aktif atau memulai rentetan baru saat sampel memenuhi predikat.
-fn extend_or_start_run(cur: Option<Run>, ts: DateTime<Utc>, value: f32) -> Run {
-    match cur {
-        Some(r) => Run {
-            end: ts,
-            count: r.count + 1,
-            peak: r.peak.max(value),
-            ..r
-        },
-        None => Run {
-            start: ts,
-            end: ts,
-            count: 1,
-            peak: value,
-        },
-    }
-}
-
-/// Menutup rentetan aktif (bila ada) dan memindahkannya ke daftar rentetan selesai.
-fn flush_run(done: Vec<Run>, cur: Option<Run>) -> (Vec<Run>, Option<Run>) {
-    match cur {
-        Some(r) => (done.into_iter().chain([r]).collect(), None),
-        None => (done, None),
-    }
-}
-
 /// Cari rentetan sampel berurutan yang memenuhi syarat `pred`.
+///
+/// `chunk_by` memotong deret setiap kali hasil `pred` berubah; potongan yang lolos
+/// dijadikan satu `Run`.
 fn find_runs(series: &Series, pred: impl Fn(f32) -> bool) -> Vec<Run> {
-    let (done, last) =
-        series
-            .iter()
-            .fold((Vec::<Run>::new(), None::<Run>), |(done, cur), &(ts, v)| {
-                if pred(v) {
-                    (done, Some(extend_or_start_run(cur, ts, v)))
-                } else {
-                    flush_run(done, cur)
-                }
-            });
-    done.into_iter().chain(last).collect()
+    series
+        .chunk_by(|a, b| pred(a.1) == pred(b.1))
+        .filter(|group| pred(group[0].1))
+        .map(|group| Run {
+            start: group[0].0,
+            end: group[group.len() - 1].0,
+            count: group.len(),
+            peak: group.iter().map(|&(_, v)| v).fold(f32::MIN, f32::max),
+        })
+        .collect()
 }
 
 // ---------- tiga detektor ----------
@@ -280,12 +242,7 @@ fn salinity_anomaly(r: Run, cfg: &SalinityConfig) -> Anomaly {
 
 /// EC di atas ambang toleransi selama minimal `min_consecutive` sampel berturut-turut.
 ///
-/// Penentuan tingkat keparahan (`* 1.5`):
-/// - Pada konfigurasi bawaan (`ec_threshold_ms_cm = 2.0 mS/cm`), pengali `1.5` menghasilkan
-///   batas eskalasi `3.0 mS/cm` untuk `RiskLevel::High`.
-/// - Referensi: Ayers & Westcot (1985), FAO Irrigation and Drainage Paper No. 29 (Rev. 1),
-///   Tabel 1 — EC 0.7–3.0 mS/cm diklasifikasikan sebagai pembatasan ringan–sedang (*slight to
-///   moderate*) dan EC >= 3.0 mS/cm sebagai pembatasan berat (*severe salinity restriction*).
+/// Pengali `1.5` (High mulai 3.0 mS/cm pada konfigurasi bawaan) adalah ketetapan tim.
 pub fn detect_salinity_stress(window: &ReadingWindow, cfg: &SalinityConfig) -> Vec<Anomaly> {
     let series = series_of(window, Parameter::Ec);
     find_runs(&series, |v| v > cfg.ec_threshold_ms_cm)
@@ -298,22 +255,30 @@ pub fn detect_salinity_stress(window: &ReadingWindow, cfg: &SalinityConfig) -> V
 /// Deteksi semua anomali pada satu `ReadingWindow` (wadah kumpulan bacaan sensor milik
 /// satu petak pada rentang waktu `from..to`, dipanggil oleh `pipeline::process_soil_pipeline`).
 ///
-/// Hasil dari empat detektor digabung lalu diurutkan menurut waktu dengan `sort_by_key`
-/// (*stable sort*, sehingga urutan antar-detektor tetap terjaga bila timestamp identik
-/// tanpa perlu alokasi `BTreeMap`).
+/// Hasil dari empat detektor digabung lalu diurutkan stabil menurut waktu menggunakan
+/// `sort_by_key_pure` (merge sort rekursif murni tanpa `mut` dan tanpa `BTreeMap`,
+/// sehingga urutan antar-detektor tetap terjaga bila timestamp identik).
 pub fn detect_anomalies(window: &ReadingWindow) -> Vec<Anomaly> {
     let ph_cfg = AcidShockConfig::default();
-    let mut anomalies: Vec<Anomaly> = detect_waterlogging(window, &WaterloggingConfig::default())
+    let combined: Vec<Anomaly> = detect_waterlogging(window, &WaterloggingConfig::default())
         .into_iter()
         .chain(detect_acid_shock(window, &ph_cfg))
         .chain(detect_alkaline_shock(window, &ph_cfg))
         .chain(detect_salinity_stress(window, &SalinityConfig::default()))
         .collect();
-    anomalies.sort_by_key(|a| a.ts);
-    anomalies
+    sort_by_key_pure(&combined, &|a| a.ts)
 }
 
 // ---------- skor risiko ----------
+
+/// Kadar air jenuh gambut terendah (Sajarwan dkk., 2021).
+const WET_START_PCT: f32 = 79.9;
+/// Kadar air jenuh gambut tertinggi (Sajarwan dkk., 2021).
+const WET_FULL_PCT: f32 = 87.9;
+/// Ambang risiko kebakaran rendah (Kartiwa dkk., 2026).
+const DRY_START_PCT: f32 = 37.4;
+/// Ambang risiko kebakaran tinggi (Kartiwa dkk., 2026).
+const DRY_FULL_PCT: f32 = 32.2;
 
 /// Rata-rata parameter pada jendela data, masukan untuk skor risiko.
 /// `mean_ph` dan `mean_ec` bernilai `None` bila parameternya tidak tersedia.
@@ -340,39 +305,27 @@ pub struct RiskConfig {
 }
 
 impl Default for RiskConfig {
-    /// Ambang risiko bawaan untuk baseline lahan gambut tropis.
+    /// Ambang risiko bawaan untuk lahan gambut tropis.
     ///
-    /// Referensi:
-    /// - `ph_ideal_min: 3.5`, `ph_ideal_max: 5.5`: Agus & Subiksa (2008), *Lahan Gambut:
-    ///   Potensi untuk Pertanian dan Aspek Lingkungan* (Balittanah & ICRAF) — pH alami
-    ///   gambut tropis Indonesia berkisar 3.0–5.0, dan rentang 3.5–5.5 dipakai sebagai
-    ///   baseline operasional budidaya gambut agar pengapuran tidak berlebihan.
-    /// - `ph_scale: 1.0`: deviasi 1.0 unit pH (perubahan 10x aktivitas H⁺; Brady & Weil, 2016)
-    ///   dipetakan ke skor risiko maksimum `1.0`.
-    /// - `ec_ideal_max: 1.0`, `ec_scale: 2.0`: Ayers & Westcot (1985), FAO Irrigation and
-    ///   Drainage Paper No. 29 — EC <= 1.0 mS/cm aman bagi tanaman sensitif, sedangkan
-    ///   kelebihan +2.0 mS/cm (mencapai 3.0 mS/cm) masuk kategori pembatasan salinitas berat
-    ///   (skor risiko `1.0`).
+    /// - pH 3.0-5.0: Manalu dkk. (2024), E3S Web of Conferences 519 (pH gambut 3-5).
+    /// - EC 1.0 mS/cm: Behera dkk. (2021), Frontiers in Plant Science (sayuran peka, 1-2.5 dS/m).
+    /// - Skor EC penuh di 4.0 mS/cm (1.0 + 3.0): El-Ramady dkk. (2024), tanah salin ECe > 4 dS/m.
+    /// - `ph_scale` 1.0 ketetapan tim.
     fn default() -> Self {
         Self {
-            ph_ideal_min: 3.5,
-            ph_ideal_max: 5.5,
+            ph_ideal_min: 3.0,
+            ph_ideal_max: 5.0,
             ph_scale: 1.0,
             ec_ideal_max: 1.0,
-            ec_scale: 2.0,
+            ec_scale: 3.0,
         }
     }
 }
 
 /// Memetakan skor risiko ternormalisasi `[0.0, 1.0]` ke 4 tingkat keparahan.
 ///
-/// Referensi & kalibrasi:
-/// - Mengadopsi matriks 4 tingkat risiko standar (ISO 31000: *Low*, *Medium*, *High*,
-///   *Critical*) dengan ambang kalibrasi operasional M4:
-///   - `>= 0.85` -> `Critical` (mendekati/melewati batas kritis penuh)
-///   - `>= 0.60` -> `High` (deviasi signifikan, perlu tindakan segera)
-///   - `>= 0.30` -> `Medium` (deviasi awal, perlu pemantauan)
-///   - `< 0.30`  -> `Low` (kondisi relatif aman)
+/// Batas 0.30 / 0.60 / 0.85 ketetapan tim. Krisper (2021) mengingatkan bahwa
+/// pengelompokan skor menghilangkan detail, karena itu `score` tetap disimpan.
 fn risk_level(score: f32) -> RiskLevel {
     if score >= 0.85 {
         RiskLevel::Critical
@@ -398,26 +351,25 @@ fn make_score(kind: RiskKind, raw: f32, confidence: Confidence) -> RiskScore {
 /// Skor risiko lengkap: Waterlogging, Dryness, serta PhShift dan EcAnomaly
 /// (dua terakhir hanya dihitung bila rata-ratanya tersedia).
 ///
-/// Referensi rumus normalisasi kelembapan (baseline lahan gambut, Agus & Subiksa, 2008;
-/// FAO Irrigation and Drainage Paper No. 56 untuk rentang kelembapan tersedia):
-/// - Rentang aman kelembapan ditetapkan `45%–75%` VWC (skor risiko `0.0`).
-/// - `wet = (mean_moisture - 75.0) / 20.0`: meningkat linear dari `0.0` pada 75% hingga
-///   jenuh kritis `1.0` pada 95% VWC (`75 + 20`), lalu dibatasi `[0.0, 1.0]` oleh `make_score`.
-/// - `dry = -(mean_moisture - 45.0) / 25.0`: meningkat linear dari `0.0` pada 45% hingga
-///   kekeringan kritis `1.0` pada 20% VWC (`45 - 25`, mendekati risiko *irreversible drying*
-///   pada tanah gambut).
+/// Rumus skor kelembapan (% volume), dipotong ke 0..1 oleh `make_score`:
+/// - `dry`: 0.0 pada 37.4% dan 1.0 pada 32.2%. Kartiwa dkk. (2026), Fire 9(1):24:
+///   ambang risiko kebakaran gambut rendah 0.374 dan tinggi 0.322 m3/m3.
+/// - `wet`: 0.0 pada 79.9% dan 1.0 pada 87.9%, yaitu rentang kadar air jenuh gambut
+///   Sebangau (Sajarwan dkk., 2021, J. Trop. Soils 26(1), Tabel 2).
 ///
-/// Catatan gaya fungsional (`.chain(ph_risk).chain(ec_risk)`):
+/// Pemakaian angka tersebut sebagai batas skor adalah tafsiran tim dan perlu dikalibrasi.
+///
+/// Catatan gaya fungsional (`.chain([ph_risk, ec_risk].into_iter().flatten())`):
 /// Di Rust, `Option<T>` mengimplementasikan `IntoIterator` (0 elemen jika `None`, 1 elemen
-/// jika `Some`). Dua pemanggilan `.chain(...)` menggabungkan risiko pH dan EC yang bersifat
+/// jika `Some`). `flatten` membuang yang kosong, lalu satu `.chain(...)` menggabungkan risiko pH dan EC yang bersifat
 /// opsional ke array `[Waterlogging, Dryness]` secara murni tanpa mutasi `Vec::push`.
 pub fn evaluate_risks_with(
     inputs: &RiskInputs,
     confidence: Confidence,
     cfg: &RiskConfig,
 ) -> Vec<RiskScore> {
-    let wet = (inputs.mean_moisture - 75.0) / 20.0;
-    let dry = -(inputs.mean_moisture - 45.0) / 25.0;
+    let wet = (inputs.mean_moisture - WET_START_PCT) / (WET_FULL_PCT - WET_START_PCT);
+    let dry = (DRY_START_PCT - inputs.mean_moisture) / (DRY_START_PCT - DRY_FULL_PCT);
     let ph_risk = inputs.mean_ph.map(|ph| {
         let deviation = (cfg.ph_ideal_min - ph).max(ph - cfg.ph_ideal_max).max(0.0);
         make_score(RiskKind::PhShift, deviation / cfg.ph_scale, confidence)
@@ -431,8 +383,7 @@ pub fn evaluate_risks_with(
         make_score(RiskKind::Dryness, dry, confidence),
     ]
     .into_iter()
-    .chain(ph_risk)
-    .chain(ec_risk)
+    .chain([ph_risk, ec_risk].into_iter().flatten())
     .collect()
 }
 
