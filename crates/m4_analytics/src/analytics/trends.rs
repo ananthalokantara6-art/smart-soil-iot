@@ -13,7 +13,7 @@ const MS_PER_HOUR: f64 = 3_600_000.0;
 /// harus diberikan dalam urutan waktu dan tidak diurutkan atau dimutasi oleh fungsi.
 ///
 /// Alur perhitungan OLS (Hyndman & Athanasopoulos, 2021, *Forecasting: Principles and
-/// Practice*, 3rd ed.):
+/// Practice*, 3rd ed., Bab 7 *Linear regression models*):
 /// 1. Konversi setiap timestamp menjadi selisih jam `x_i` terhadap sampel pertama.
 /// 2. Hitung rata-rata waktu `mean_x` dan rata-rata nilai `mean_y`.
 /// 3. Hitung `slope = Σ((x_i - mean_x)(y_i - mean_y)) / Σ((x_i - mean_x)²)`.
@@ -84,7 +84,7 @@ pub fn slope_per_hour(points: &[(DateTime<Utc>, f32)]) -> Option<f32> {
 ///   logaritmik (Khaleel & Anderson, 2025, ISU Pressbooks), sehingga 0.05/jam (0.6 unit/12 jam)
 ///   sudah bermakna secara agronomis.
 /// - `ec_ms_cm_per_hour` (`0.05 mS/cm/jam`): rentang operasional EC umumnya 0–4 mS/cm (FAO-29,
-///   Ayers & Westcot, 1985), sehingga 0.05 mS/cm/jam (0.6 mS/cm per 12 jam) cukup signifikan.
+///   Ayers & Westcot, 1985, Tabel 1), sehingga 0.05 mS/cm/jam (0.6 mS/cm per 12 jam) cukup signifikan.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrendThresholds {
     pub moisture_pct_per_hour: f32,

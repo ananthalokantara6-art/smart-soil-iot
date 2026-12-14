@@ -66,19 +66,20 @@ impl Default for ForecastConfig {
     ///
     /// Referensi & dasar penetapan nilai:
     /// - `ema_alpha: 0.4`: parameter *Exponential Moving Average* (`0 < alpha <= 1`; Hyndman &
-    ///   Athanasopoulos, 2021, *Forecasting: Principles and Practice*) — bobot 0.4 menyeimbangkan
-    ///   respons terhadap perubahan terbaru dengan peredaman noise sensor.
-    /// - `lookback_hours: 12.0`: setengah siklus diurnal (24 jam) untuk menangkap momentum tren
-    ///   terkini tanpa terlalu terpengaruh pola cuaca hari sebelumnya.
-    /// - `half_life_hours: 24.0`: batas keyakinan setengah nilai pada proyeksi 1 hari ke depan
-    ///   karena ekstrapolasi linear tanpa model hujan/evapotranspirasi eksternal menurun tajam
-    ///   setelah 24 jam.
+    ///   Athanasopoulos, 2021, *Forecasting: Principles and Practice*, 3rd ed., Bab 8 *Simple
+    ///   Exponential Smoothing*) — bobot kalibrasi operasional tim `0.4` menyeimbangkan respons
+    ///   terhadap perubahan terbaru dengan peredaman noise sensor.
+    /// - `lookback_hours: 12.0` *(kalibrasi operasional tim)*: setengah siklus diurnal (24 jam)
+    ///   untuk menangkap momentum tren terkini tanpa terlalu terpengaruh pola cuaca hari sebelumnya.
+    /// - `half_life_hours: 24.0` *(kalibrasi operasional tim)*: batas keyakinan setengah nilai
+    ///   pada proyeksi 1 hari ke depan karena ekstrapolasi linear tanpa model hujan/evapotranspirasi
+    ///   eksternal menurun tajam setelah 24 jam.
     /// - `moisture_wet_threshold_pct: 85.0` & `moisture_dry_threshold_pct: 45.0`: diselaraskan
     ///   dengan ambang genangan (`WaterloggingConfig`, Sajarwan et al., 2021, hal. 1: jenuh
     ///   `84.67–86.98%`) dan batas aman bawah lahan gambut (`RiskConfig` / `SqiConfig`, di atas
     ///   ambang kering `32.2–37.4%` pada Kartiwa et al., 2026, hal. 13).
-    /// - `max_eta_hours: 72.0`: batas pelaporan ETA 3 hari (di atas 72 jam ekstrapolasi linear
-    ///   tidak lagi reliabel untuk pengambilan keputusan lapangan).
+    /// - `max_eta_hours: 72.0` *(kalibrasi operasional tim)*: batas pelaporan ETA 3 hari (di atas
+    ///   72 jam ekstrapolasi linear tidak lagi reliabel untuk pengambilan keputusan lapangan).
     fn default() -> Self {
         Self {
             ema_alpha: 0.4,
@@ -197,9 +198,10 @@ fn classify_direction(param: Parameter, slope_per_hour: f32) -> TrendDirection {
 /// lengkap dengan pembatasan fisik (*clamping*), rentang ketidakpastian, dan peluruhan keyakinan.
 ///
 /// Referensi margin ketidakpastian (`residual_std_dev * sqrt(horizon_hours)`):
-/// - Hyndman & Athanasopoulos (2021), *Forecasting: Principles and Practice* (3rd ed.) —
-///   pada proyeksi deret waktu dengan galat independen, standar deviasi kesalahan prediksi
-///   tumbuh proporsional terhadap akar kuadrat horizon waktu (`√h`).
+/// - Hyndman & Athanasopoulos (2021), *Forecasting: Principles and Practice* (3rd ed., Bab 5,
+///   Tabel 5.2 — *Multi-step prediction intervals*: `σ̂_h = σ̂√h`): pada proyeksi deret waktu
+///   dengan galat independen, standar deviasi kesalahan prediksi tumbuh proporsional terhadap
+///   akar kuadrat horizon waktu (`√h`).
 pub fn parameter_projector(
     parameter: Parameter,
     baseline_value: f32,

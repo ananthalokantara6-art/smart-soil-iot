@@ -18,7 +18,8 @@ const MONITORED_PARAMETERS: [Parameter; 5] = [
     Parameter::Npk,
 ];
 
-/// Ukuran jendela perataan SMA untuk mereduksi jitter noise sesaat pada pembacaan sensor.
+/// Ukuran jendela perataan SMA *(kalibrasi operasional tim)* untuk mereduksi jitter noise
+/// sesaat pada pembacaan sensor dengan latensi respons minimum.
 const SMA_WINDOW: usize = 3;
 
 /// Menghaluskan deret waktu sensor menggunakan closure SMA murni fungsional.

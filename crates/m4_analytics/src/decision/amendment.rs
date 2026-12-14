@@ -76,7 +76,7 @@ impl AmendmentConfig {
     }
 
     /// Profil bawaan lahan gambut (`pH 3.5–5.5`, target tengah `4.5`),
-    /// selaras dengan `RiskConfig` dan `SqiConfig` (Agus & Subiksa, 2008).
+    /// selaras dengan `RiskConfig` dan `SqiConfig` (Agus & Subiksa, 2008, hal. 15 & 18).
     ///
     /// Memakai faktor penyangga `SoilTexture::Loamy` (`250 g/m²` kapur, `50 g/m²` belerang)
     /// sebagai taksiran awal yang dapat dikalibrasi ulang lewat field `AmendmentConfig`

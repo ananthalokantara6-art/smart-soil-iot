@@ -44,8 +44,8 @@ impl Default for IrrigationConfig {
     ///   dengan rentang perakaran tanaman hortikultura dangkal pada Allen et al. (1998), FAO-56
     ///   Tabel 22 (mis. stroberi `0.2–0.3 m` / `20–30 cm`, sayuran kecil `0.3–0.5 m`).
     /// - `emitter_flow_lph_per_m2: 25.0`: laju aplikasi irigasi mikro/sprinkler-drip petak
-    ///   (`25 L/jam/m² = 25 mm/jam`; Phocaides, 2007, FAO & spesifikasi aktuator M4, dapat diubah
-    ///   per konfigurasi petak).
+    ///   (`25 L/jam/m² = 25 mm/jam`; Phocaides, 2007, FAO, Bab 3 & 10, & spesifikasi aktuator M4,
+    ///   dapat diubah per konfigurasi petak).
     fn default() -> Self {
         Self {
             target_moisture_pct: 70.0,
@@ -66,7 +66,7 @@ pub struct IrrigationRecommendation {
 /// Defisit air (L/m²) menuju kelembapan target. Bernilai 0 jika tanah sudah cukup basah.
 ///
 /// Referensi rumus (Allen et al., 1998, *Crop Evapotranspiration*, FAO Irrigation and
-/// Drainage Paper No. 56 — persamaan neraca air zona perakaran):
+/// Drainage Paper No. 56, Bab 8, Persamaan (82) — `TAW = 1000(θ_FC − θ_WP) Z_r`):
 /// - `D (mm) = ((θ_target − θ_aktual) / 100) × Z_r (mm)`, dengan `Z_r (mm) = root_depth_cm × 10`.
 /// - Karena tinggi air `1 mm` di atas luas `1 m²` tepat sama dengan volume `1 liter`
 ///   (`0.001 m × 1 m² = 0.001 m³ = 1 L`), nilai `D (mm)` langsung setara dengan `L/m²`.
@@ -119,8 +119,8 @@ fn validate(current_moisture_pct: f32, cfg: &IrrigationConfig) -> Result<()> {
 
 /// Hitung rekomendasi irigasi (volume air dalam `L/m²` dan durasi penyiraman dalam menit).
 ///
-/// Referensi rumus (FAO Irrigation and Drainage Paper No. 56; Phocaides, 2007, *Handbook on
-/// Pressurized Irrigation Techniques*, FAO):
+/// Referensi rumus (Allen et al., 1998, FAO-56 Bab 8 Pers. 82; Phocaides, 2007, *Handbook on
+/// Pressurized Irrigation Techniques*, FAO, Bab 3 & 10):
 /// - Volume air (`L/m²`): `V = calculate_water_deficit(current, target, root_depth_cm)`.
 /// - Durasi penyiraman (menit): `t = (V / Q) × 60`, dengan `Q` adalah laju aplikasi emitter
 ///   (`L/jam/m²`), lalu dibulatkan ke atas (`ceil`, minimal 1 menit) agar defisit air

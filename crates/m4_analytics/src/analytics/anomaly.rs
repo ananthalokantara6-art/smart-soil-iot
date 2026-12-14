@@ -323,12 +323,12 @@ pub fn detect_anomalies(window: &ReadingWindow) -> Vec<Anomaly> {
 // ---------- skor risiko ----------
 
 /// Batas skor risiko ternormalisasi untuk kategori `Critical` (`[0.85, 1.0]`).
-/// Pemetaan 4 kelas risiko mengikuti kerangka Krisper (2021, arXiv:2103.05440) dengan
-/// batas kalibrasi operasional M4.
+/// Pemetaan 4 kelas risiko mengikuti kerangka Krisper (2021, arXiv:2103.05440, hal. 1)
+/// dengan batas kalibrasi operasional M4.
 pub const RISK_CRITICAL_MIN: f32 = 0.85;
-/// Batas skor risiko ternormalisasi untuk kategori `High` (`[0.60, 0.85)`, Krisper, 2021).
+/// Batas skor risiko ternormalisasi untuk kategori `High` (`[0.60, 0.85)`, Krisper, 2021, hal. 1).
 pub const RISK_HIGH_MIN: f32 = 0.60;
-/// Batas skor risiko ternormalisasi untuk kategori `Medium` (`[0.30, 0.60)`, Krisper, 2021).
+/// Batas skor risiko ternormalisasi untuk kategori `Medium` (`[0.30, 0.60)`, Krisper, 2021, hal. 1).
 pub const RISK_MEDIUM_MIN: f32 = 0.30;
 
 /// Rata-rata parameter pada jendela data, masukan untuk skor risiko.
@@ -399,7 +399,7 @@ impl Default for RiskConfig {
 ///
 /// Referensi & kalibrasi:
 /// - Pengelompokan skor risiko numerik `[0.0, 1.0]` ke 4 tingkat keparahan (*Low*, *Medium*,
-///   *High*, *Critical*; Krisper, 2021, arXiv:2103.05440) dengan konstanta ambang kalibrasi M4:
+///   *High*, *Critical*; Krisper, 2021, arXiv:2103.05440, hal. 1) dengan konstanta ambang kalibrasi M4:
 ///   - `>= RISK_CRITICAL_MIN (0.85)` -> `Critical` (mendekati/melewati batas kritis penuh)
 ///   - `>= RISK_HIGH_MIN (0.60)`     -> `High` (deviasi signifikan, perlu tindakan segera)
 ///   - `>= RISK_MEDIUM_MIN (0.30)`   -> `Medium` (deviasi awal, perlu pemantauan)

@@ -78,9 +78,10 @@ fn ema_prefix(slice: &[f64], alpha: f64) -> Option<f64> {
 
 /// Membuat closure *exponential moving average* (EMA) dengan faktor `alpha`.
 ///
-/// EMA dimulai dari sampel pertama, lalu diperbarui secara rekursif dengan
-/// rumus `ema_t = alpha * x_t + (1 - alpha) * ema_(t-1)`. Nilai `alpha` yang
-/// valid berada pada rentang `0.0..=1.0`; faktor di luar rentang menghasilkan
+/// Referensi rumus: Hyndman & Athanasopoulos (2021), *Forecasting: Principles and Practice*
+/// (3rd ed., Bab 8 *Simple Exponential Smoothing*): EMA dimulai dari sampel pertama, lalu
+/// diperbarui secara rekursif dengan `ema_t = alpha * x_t + (1 - alpha) * ema_(t-1)`. Nilai
+/// `alpha` yang valid berada pada rentang `0.0..=1.0`; faktor di luar rentang menghasilkan
 /// `None` untuk setiap posisi. Input kosong menghasilkan output kosong.
 /// Closure tidak memutasi input dan dapat digunakan ulang.
 pub fn exponential_moving_average(alpha: f64) -> impl Fn(&[f64]) -> Vec<Option<f64>> {
