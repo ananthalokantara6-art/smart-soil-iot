@@ -30,11 +30,14 @@ use esp_hal::timer::timg::TimerGroup;
 use esp_hal::uart::{Config as UartConfig, Uart};
 
 use esp32_firmware::config::{
-    DEVICE_ID, M2_HOST, M2_PATH, M2_PORT_STR, NPK_BAUDRATE, WIFI_PASS, WIFI_SSID,
+    DEVICE_ID, M2_HOST, M2_PATH, M2_PORT_STR, NODE_LAT_STR, NODE_LON_STR, NPK_BAUDRATE, WIFI_PASS,
+    WIFI_SSID,
 };
 use esp32_firmware::cycle::{CycleState, StepActions, step_cycle};
+use esp32_firmware::http::UtcClockSync;
 use esp32_firmware::protocol::{
-    Snapshot, emit_http_status, emit_progress, emit_snapshot, emit_wifi_status,
+    NodeTimestamp, Snapshot, StaticLocation, emit_http_status, emit_progress, emit_snapshot,
+    emit_wifi_status, parse_location,
 };
 use esp32_firmware::sensors::{
     moisture::MoistureSensor, npk::NpkSensor, ph_dms::PhDmsSensor, tds_ec::TdsEcSensor,
@@ -161,7 +164,13 @@ impl<'d> SoilSensorRig<'d> {
     /// 3. **Moisture** (`SEN0308` — median 16 sampel ADC D34).
     /// 4. **TDS/EC** (`SEN0244` — trimmed mean 30 sampel + kompensasi suhu dari DS18B20).
     /// 5. **NPK** (`UART2` — ambil paket `*kode,nilai#` terbaru dalam batas timeout 3 detik).
-    fn take_snapshot(&mut self, cycle: u32, read_ds18b20: bool) -> Snapshot {
+    fn take_snapshot(
+        &mut self,
+        cycle: u32,
+        read_ds18b20: bool,
+        timestamp: NodeTimestamp,
+        location: Option<StaticLocation>,
+    ) -> Snapshot {
         let ph = self.ph_dms.read_and_stop(&mut self.adc1);
         let temperature = if read_ds18b20 {
             self.temperature.read_temperature()
@@ -184,43 +193,76 @@ impl<'d> SoilSensorRig<'d> {
             npk,
             ph,
             tds_ec,
+            timestamp,
+            location,
         }
     }
 }
 
+/// State waktu runtime dan metadata lokasi stasioner yang mengalir di loop utama.
+#[derive(Clone, Copy)]
+struct RuntimeContext {
+    /// Stempel waktu dimulainya fase `Measuring` / `Cooldown` saat ini.
+    phase_started: Instant,
+    /// Stempel waktu pengambilan sampel TDS/EC terakhir.
+    last_tds_sample: Instant,
+    /// Jangkar sinkronisasi jam UTC dari header HTTP `Date` server Modul 2 (bila sudah ada).
+    clock_sync: Option<UtcClockSync>,
+    /// Koordinat statis lokasi pemasangan perangkat dari `NODE_LAT` / `NODE_LON`.
+    location: Option<StaticLocation>,
+}
+
+/// Membaca waktu berjalan ESP32 sejak booting dalam milidetik secara ringkas.
+fn current_uptime_ms() -> u64 {
+    Instant::now().duration_since_epoch().as_millis()
+}
+
 /// Mengirim snapshot lewat HTTP POST pada awal fase `Cooldown` (ketika pembacaan ADC & 1-Wire
-/// sudah selesai agar lonjakan arus TX Wi-Fi tidak memengaruhi pembacaan analog).
-fn send_snapshot_http(wifi: &mut Option<WifiHttpClient<'_>>, snap: &Snapshot) {
+/// sudah selesai agar lonjakan arus TX Wi-Fi tidak memengaruhi pembacaan analog), lalu
+/// mengembalikan jangkar sinkronisasi jam UTC terbaru jika server mengirim header `Date`.
+fn send_snapshot_http(
+    wifi: &mut Option<WifiHttpClient<'_>>,
+    snap: &Snapshot,
+    current_sync: Option<UtcClockSync>,
+) -> Option<UtcClockSync> {
     let Some(client) = wifi.as_mut() else {
-        return;
+        return current_sync;
     };
 
     match client.post_snapshot(M2_HOST, M2_PORT_STR, M2_PATH, DEVICE_ID, snap) {
-        Ok(code) => emit_http_status(snap.cycle, "ok", Some(code), M2_PATH),
-        Err(HttpSendError::HttpStatus(code)) => {
-            emit_http_status(snap.cycle, "rejected", code, M2_PATH)
+        Ok(resp) => {
+            emit_http_status(snap.cycle, "ok", Some(resp.status_code), M2_PATH);
+            resp.server_unix_secs
+                .map(|secs| UtcClockSync::from_unix_secs(secs, current_uptime_ms()))
+                .or(current_sync)
         }
-        Err(err) => emit_http_status(snap.cycle, "error", None, err.as_str()),
+        Err(HttpSendError::HttpStatus(code)) => {
+            emit_http_status(snap.cycle, "rejected", code, M2_PATH);
+            current_sync
+        }
+        Err(err) => {
+            emit_http_status(snap.cycle, "error", None, err.as_str());
+            current_sync
+        }
     }
 }
 
 /// Mengeksekusi seluruh aksi efek samping (`StepActions`) yang diputuskan fungsi murni
-/// `step_cycle`, lalu mengembalikan `CycleState` dan pewaktu terbaru.
+/// `step_cycle`, lalu mengembalikan `CycleState` dan `RuntimeContext` terbaru.
 fn execute_actions(
     rig: &mut SoilSensorRig<'_>,
     wifi: &mut Option<WifiHttpClient<'_>>,
     next_state: CycleState,
     actions: StepActions,
-    phase_started: Instant,
-    last_tds_sample: Instant,
-) -> (CycleState, Instant, Instant) {
+    ctx: RuntimeContext,
+) -> (CycleState, RuntimeContext) {
     if actions.sample_tds {
         rig.sample_tds_ec();
     }
     let next_tds_sample = if actions.reset_tds_timer {
         Instant::now()
     } else {
-        last_tds_sample
+        ctx.last_tds_sample
     };
 
     let state = if actions.trigger_ds18b20 {
@@ -234,11 +276,18 @@ fn execute_actions(
         emit_progress(cycle, elapsed_s, total_s);
     }
 
-    if actions.take_snapshot {
-        let snap = rig.take_snapshot(state.cycle, actions.read_ds18b20);
+    let next_clock_sync = if actions.take_snapshot {
+        let uptime_ms = current_uptime_ms();
+        let timestamp = NodeTimestamp {
+            uptime_ms,
+            unix_ms: ctx.clock_sync.map(|sync| sync.now_unix_ms(uptime_ms)),
+        };
+        let snap = rig.take_snapshot(state.cycle, actions.read_ds18b20, timestamp, ctx.location);
         emit_snapshot(&snap);
-        send_snapshot_http(wifi, &snap);
-    }
+        send_snapshot_http(wifi, &snap, ctx.clock_sync)
+    } else {
+        ctx.clock_sync
+    };
 
     if actions.start_measurement {
         rig.start_measurement();
@@ -247,10 +296,18 @@ fn execute_actions(
     let next_phase_started = if actions.reset_phase_timer {
         Instant::now()
     } else {
-        phase_started
+        ctx.phase_started
     };
 
-    (state, next_phase_started, next_tds_sample)
+    (
+        state,
+        RuntimeContext {
+            phase_started: next_phase_started,
+            last_tds_sample: next_tds_sample,
+            clock_sync: next_clock_sync,
+            location: ctx.location,
+        },
+    )
 }
 
 #[allow(
@@ -302,8 +359,13 @@ fn main() -> ! {
     rig.start_measurement();
     emit_progress(state.cycle, 0, state.total_s);
 
-    let mut phase_started = Instant::now();
-    let mut last_tds_sample = phase_started;
+    let boot_now = Instant::now();
+    let mut ctx = RuntimeContext {
+        phase_started: boot_now,
+        last_tds_sample: boot_now,
+        clock_sync: None,
+        location: parse_location(NODE_LAT_STR, NODE_LON_STR),
+    };
 
     // Loop event-driven: Rust no_std tidak menjamin Tail Call Optimization sehingga memakai `loop`
     loop {
@@ -314,20 +376,13 @@ fn main() -> ! {
 
         let (next_state, actions) = step_cycle(
             state,
-            phase_started.elapsed().as_millis(),
-            last_tds_sample.elapsed().as_millis(),
+            ctx.phase_started.elapsed().as_millis(),
+            ctx.last_tds_sample.elapsed().as_millis(),
         );
 
-        let (updated_state, updated_phase, updated_tds) = execute_actions(
-            &mut rig,
-            &mut wifi,
-            next_state,
-            actions,
-            phase_started,
-            last_tds_sample,
-        );
+        let (updated_state, updated_ctx) =
+            execute_actions(&mut rig, &mut wifi, next_state, actions, ctx);
         state = updated_state;
-        phase_started = updated_phase;
-        last_tds_sample = updated_tds;
+        ctx = updated_ctx;
     }
 }

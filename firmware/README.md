@@ -30,7 +30,7 @@ Firmware *bare-metal* Rust (`#![no_std]`, `esp-hal`) untuk **Modul 1 (Soil Senso
    - `MOISTURE_DRY_RAW` / `MOISTURE_WET_RAW` (kalibrasi 2-titik udara kering & jenuh air)
    - `PH_SLOPE` / `PH_INTERCEPT` (regresi linear 2-titik buffer pH 4.0 & 7.0)
    - `TDS_ADC_OFFSET_V` (koreksi *deadzone* ADC terhadap multimeter) & `TDS_K_VALUE` (larutan standar EC)
-2. **Konfigurasi Wi-Fi & Gateway M2:** Edit `firmware/.cargo/esp-config.toml` *(jangan pernah commit kredensial Wi-Fi asli ke Git)*:
+2. **Konfigurasi Wi-Fi, Gateway M2, & Koordinat Statis:** Edit `firmware/.cargo/esp-config.toml` *(jangan pernah commit kredensial Wi-Fi asli ke Git)*:
    ```toml
    [env]
    WIFI_SSID = "NAMA_WIFI_2_4GHZ"
@@ -39,8 +39,11 @@ Firmware *bare-metal* Rust (`#![no_std]`, `esp-hal`) untuk **Modul 1 (Soil Senso
    M2_PORT   = "8080"
    M2_PATH   = "/api/v1/m2/snapshot"
    DEVICE_ID = "esp32-gambut-01"
+   # Koordinat statis titik pemasangan stasioner (derajat desimal WGS84, kosongkan jika belum diset):
+   NODE_LAT  = "-2.2083"
+   NODE_LON  = "113.9167"
    ```
-   *(Biarkan `WIFI_SSID = ""` untuk menjalankan mode USB Serial saja tanpa Wi-Fi. Pastikan jaringan Wi-Fi memakai pita **2.4 GHz WPA2 Personal** dan Firewall host mengizinkan port `8080`.)*
+   *(Biarkan `WIFI_SSID = ""` untuk menjalankan mode USB Serial saja tanpa Wi-Fi. Pastikan jaringan Wi-Fi memakai pita **2.4 GHz WPA2 Personal** dan Firewall host mengizinkan port `8080`. Timestamp UTC pada JSON diselaraskan otomatis dari header HTTP `Date` respons server M2 tanpa modul RTC/NTP eksternal.)*
 3. **Proteksi Lapangan:** Tempatkan board ESP32, modul DMS, dan papan sirkuit `SEN0244` di dalam kotak kedap air (*enclosure* IP65) dengan lubang kabel bersegel, beri jarak antar-probe 5–10 cm, dan gunakan *powerbank* 5V/adaptor stabil untuk mencegah *brownout* saat transmisi Wi-Fi.
 
 ## Build, Flash, & Verifikasi
