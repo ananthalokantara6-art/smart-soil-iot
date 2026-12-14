@@ -209,3 +209,132 @@ async fn unified_web_server_has_zero_dummy_data_and_connects_m2_auth_to_m3() {
         .iter()
         .any(|d| d.external_id.as_deref() == Some("esp32-gambut-02")));
 }
+
+#[tokio::test]
+async fn m4_reads_real_database_from_dotenv_database_url_and_reflects_db_changes() {
+    use chrono::TimeZone;
+    use m3_platform::OrmPlatform;
+    use soil_contracts::reading::NutrientCategory;
+    use soil_contracts::{QualityFlag, ReadingSink, RiskKind, RiskLevel, SoilReading};
+    use soil_server::unified_server::{resolve_database_url_from, verify_m4_with_database_url};
+
+    let unique = uuid::Uuid::new_v4();
+    let temp_dir = std::env::temp_dir();
+    let db_path = temp_dir.join(format!("smart_soil_m4_env_proof_{unique}.db"));
+    let dotenv_path = temp_dir.join(format!("smart_soil_m4_env_proof_{unique}.env"));
+
+    // 1. Tulis berkas .env nyata dengan DATABASE_URL menunjuk ke berkas SQLite di disk.
+    let sqlite_url = format!(
+        "sqlite://{}?mode=rwc",
+        db_path.to_string_lossy().replace('\\', "/")
+    );
+    std::fs::write(&dotenv_path, format!("DATABASE_URL=\"{sqlite_url}\"\n")).unwrap();
+
+    // 2. Buktikan resolve_database_url_from benar-benar membaca DATABASE_URL dari berkas .env.
+    let resolved_url = resolve_database_url_from(None, &dotenv_path)
+        .expect("DATABASE_URL harus terbaca dari berkas .env");
+    assert_eq!(resolved_url, sqlite_url);
+
+    let (dev, plot) = (DeviceId::new(), PlotId::new());
+    let start = Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap();
+
+    // 3. Simpan 6 baris data NORMAL (kelembapan 60%) ke tabel SQL `readings` via OrmPlatform M3.
+    {
+        let writer = OrmPlatform::connect(&resolved_url).await.unwrap();
+        for i in 0..6 {
+            writer
+                .ingest(SoilReading {
+                    device_id: dev,
+                    plot_id: plot,
+                    ts: start + Duration::minutes(10 * i),
+                    moisture_pct: 60.0,
+                    temperature_c: 27.0,
+                    npk_pct: 50.0,
+                    npk_category: NutrientCategory::Ideal,
+                    ph: 4.5,
+                    ec_ms_cm: 0.6,
+                    quality: QualityFlag::Good,
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    // 4. Buka koneksi BARU dari DATABASE_URL dan alirkan ke seluruh fungsi M4 lewat ReadingSource.
+    let end_normal = start + Duration::hours(1);
+    let (analysis_normal, forecast_normal, rx_normal) =
+        verify_m4_with_database_url(&resolved_url, &plot, start, end_normal)
+            .await
+            .unwrap();
+
+    let wet_normal = analysis_normal
+        .risks
+        .iter()
+        .find(|r| r.kind == RiskKind::Waterlogging)
+        .unwrap();
+    assert_eq!(analysis_normal.sample_count, 6);
+    assert_eq!(analysis_normal.provenance.source, "m4.threshold_risk");
+    assert_eq!(wet_normal.level, RiskLevel::Low);
+    assert!(analysis_normal.anomalies.is_empty());
+    assert!(!forecast_normal.horizons.is_empty());
+    assert_eq!(rx_normal.sample_count, 6);
+
+    // 5. Tambahkan 6 baris data GENANGAN (kelembapan 92% selama 50 menit) ke DB yang sama.
+    {
+        let writer = OrmPlatform::connect(&resolved_url).await.unwrap();
+        for i in 6..12 {
+            writer
+                .ingest(SoilReading {
+                    device_id: dev,
+                    plot_id: plot,
+                    ts: start + Duration::minutes(10 * i),
+                    moisture_pct: 92.0,
+                    temperature_c: 27.0,
+                    npk_pct: 50.0,
+                    npk_category: NutrientCategory::Ideal,
+                    ph: 4.5,
+                    ec_ms_cm: 0.6,
+                    quality: QualityFlag::Good,
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    // 6. Panggil ulang fungsi M4 dari DATABASE_URL -> hasil M4 wajib berubah mengikuti isi DB!
+    let end_flood = start + Duration::hours(2);
+    let (analysis_flood, _, rx_flood) =
+        verify_m4_with_database_url(&resolved_url, &plot, start, end_flood)
+            .await
+            .unwrap();
+
+    let wet_flood = analysis_flood
+        .risks
+        .iter()
+        .find(|r| r.kind == RiskKind::Waterlogging)
+        .unwrap();
+    assert_eq!(analysis_flood.sample_count, 12);
+    assert!(wet_flood.level >= RiskLevel::High);
+    assert!(analysis_flood
+        .anomalies
+        .iter()
+        .any(|a| a.description.contains("Genangan")));
+    assert!(rx_flood.irrigation.is_none());
+
+    println!("[BUKTI DB->M4] .env DATABASE_URL = {resolved_url}");
+    println!(
+        "[BUKTI DB->M4] Tahap 1 (Normal 60%): samples={}, waterlogging={:?}, anomalies={}",
+        analysis_normal.sample_count,
+        wet_normal.level,
+        analysis_normal.anomalies.len()
+    );
+    println!(
+        "[BUKTI DB->M4] Tahap 2 (Genangan 92%): samples={}, waterlogging={:?}, anomalies={}",
+        analysis_flood.sample_count,
+        wet_flood.level,
+        analysis_flood.anomalies.len()
+    );
+
+    let _ = std::fs::remove_file(&dotenv_path);
+    let _ = std::fs::remove_file(&db_path);
+}
