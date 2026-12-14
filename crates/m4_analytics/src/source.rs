@@ -8,7 +8,9 @@
 //! memasukkan driver SQL atau variabel `mut` ke inti analitik.
 
 use chrono::{DateTime, Utc};
-use soil_contracts::{AnalysisResult, PlotId, ReadingSource};
+use soil_contracts::{
+    Alert, AlertLevel, AlertSink, AnalysisResult, PlotId, ReadingSource, RiskKind, RiskLevel,
+};
 
 use crate::analytics::forecast::{forecast_soil, SoilForecastReport};
 use crate::decision::{prescribe, DecisionConfig, Prescription};
@@ -59,6 +61,83 @@ pub async fn prescribe_from_source(
         .await
         .map_err(|err| SoilError::DataSourceError(err.to_string()))?;
     prescribe(&window, cfg)
+}
+
+fn risk_alert_level(level: RiskLevel) -> Option<AlertLevel> {
+    match level {
+        RiskLevel::Critical => Some(AlertLevel::Critical),
+        RiskLevel::High => Some(AlertLevel::Warning),
+        RiskLevel::Low | RiskLevel::Medium => None,
+    }
+}
+
+fn risk_kind_label(kind: RiskKind) -> &'static str {
+    match kind {
+        RiskKind::Waterlogging => "Risiko genangan air",
+        RiskKind::Dryness => "Risiko kekeringan",
+        RiskKind::PhShift => "Pergeseran pH tanah",
+        RiskKind::EcAnomaly => "Anomali salinitas (EC)",
+    }
+}
+
+/// Mengonversi hasil analitik M4 ([`AnalysisResult`]) menjadi daftar [`Alert`] murni
+/// untuk setiap risiko dan anomali berkategori `High` (`Warning`) atau `Critical` (`Critical`).
+pub fn alerts_from_analysis(analysis: &AnalysisResult) -> Vec<Alert> {
+    let risk_alerts: Vec<Alert> = analysis
+        .risks
+        .iter()
+        .filter_map(|risk| {
+            let level = risk_alert_level(risk.level)?;
+            Some(Alert {
+                plot_id: analysis.plot_id,
+                ts: analysis.window_to,
+                level,
+                message: format!(
+                    "{}: skor {:.0}% ({:?})",
+                    risk_kind_label(risk.kind),
+                    risk.score * 100.0,
+                    risk.level
+                ),
+                provenance: analysis.provenance.clone(),
+            })
+        })
+        .collect();
+
+    let anomaly_alerts: Vec<Alert> = analysis
+        .anomalies
+        .iter()
+        .filter_map(|anomaly| {
+            let level = risk_alert_level(anomaly.severity)?;
+            Some(Alert {
+                plot_id: analysis.plot_id,
+                ts: anomaly.ts,
+                level,
+                message: anomaly.description.clone(),
+                provenance: analysis.provenance.clone(),
+            })
+        })
+        .collect();
+
+    [risk_alerts, anomaly_alerts]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Menerbitkan seluruh peringatan `Warning`/`Critical` hasil [`AnalysisResult`] ke
+/// penerima peringatan M3 (`AlertSink`) dan mengembalikan jumlah peringatan yang dikirim.
+pub async fn publish_alerts_to_sink(
+    analysis: &AnalysisResult,
+    sink: &dyn AlertSink,
+) -> Result<usize> {
+    let alerts = alerts_from_analysis(analysis);
+    let count = alerts.len();
+    for alert in alerts {
+        sink.raise(alert)
+            .await
+            .map_err(|err| SoilError::DataSourceError(err.to_string()))?;
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

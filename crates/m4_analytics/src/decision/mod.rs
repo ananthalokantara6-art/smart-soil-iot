@@ -5,7 +5,7 @@ pub mod irrigation;
 
 use soil_contracts::{Confidence, Parameter, Provenance, ReadingWindow};
 
-use crate::analytics::{quality_weighted_confidence, statistics};
+use crate::analytics::{ordered_finite_series, quality_weighted_confidence, statistics};
 use crate::error::{Result, SoilError};
 use crate::{ID, VERSION};
 
@@ -46,17 +46,15 @@ pub struct Prescription {
 /// * Menyertakan `confidence` dan `provenance` secara deterministik (`generated_at = window.to`)
 ///   agar setiap rekomendasi dapat diaudit dan siap disinkronkan dengan Modul 5.
 pub fn prescribe(window: &ReadingWindow, cfg: &DecisionConfig) -> Result<Prescription> {
-    let moisture_series = window.series(Parameter::Moisture);
+    let moisture_series = ordered_finite_series(window, Parameter::Moisture);
     let current_moisture = moisture_series
-        .iter()
-        .max_by_key(|(ts, _)| *ts)
-        .map(|(_, v)| *v)
+        .last()
+        .map(|&(_, v)| v)
         .ok_or(SoilError::EmptyDataset)?;
 
-    let ph: Vec<f64> = window
-        .series(Parameter::Ph)
-        .iter()
-        .map(|(_, v)| f64::from(*v))
+    let ph: Vec<f64> = ordered_finite_series(window, Parameter::Ph)
+        .into_iter()
+        .map(|(_, v)| f64::from(v))
         .collect();
     let mean_ph = statistics::mean(&ph).ok_or(SoilError::EmptyDataset)? as f32;
 

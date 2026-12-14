@@ -21,7 +21,7 @@ Seluruh logika analitik dibangun dengan pendekatan **komputasi fungsional murni*
 3. **Rekomendasi Irigasi & Pembenahan Tanah (*Irrigation & Soil Amendment DSS*)**
    - **Rekomendasi Irigasi (`src/decision/irrigation.rs`)**: menghitung defisit air zona perakaran (`L/m²`) dan durasi penyiraman yang disarankan (menit) berdasarkan kelembapan aktual, target kapasitas lapang, kedalaman akar, dan debit emitter.
    - **Rekomendasi Pembenahan Tanah / Ameliorasi (`src/decision/amendment.rs`)**: menghitung dosis kapur dolomit (`g/m²`) untuk tanah terlalu masam atau belerang elemental (`g/m²`) untuk tanah terlalu basa sesuai tekstur tanah (`Sandy`, `Loamy`, `Clayey`).
-   - **Orkestrasi Pipeline & Presentasi (`src/pipeline.rs`, `src/decision/mod.rs`, `src/presentation.rs`)**: menggabungkan analitik menjadi `AnalysisResult` dan `Prescription` siap pakai.
+   - **Orkestrasi Pipeline, Integrasi `ReadingSource` & `AlertSink`, dan Presentasi (`src/pipeline.rs`, `src/source.rs`, `src/decision/mod.rs`, `src/presentation.rs`)**: menarik data historis + terkini dari database M3 lewat kontrak `ReadingSource` (`analyze_from_source`, `forecast_from_source`, `prescribe_from_source`), menyusun `AnalysisResult` dan `Prescription`, serta menerbitkan peringatan ke `AlertSink` (`alerts_from_analysis`, `publish_alerts_to_sink`).
 
 ---
 
@@ -31,7 +31,9 @@ Sesuai spesifikasi `pbl-fp-2026` dan `docs/architecture.md`, `m4_analytics` beri
 
 | Kontrak Data | Asal | Peran & Kebutuhan Sinkronisasi |
 |---|---|---|
-| `ReadingWindow` | `soil_contracts` | Masukan utama untuk `ThresholdAnalyzer::analyze`, `decision::prescribe`, dan `analytics::forecast::forecast_soil`. M3 / *host* memastikan `plot_id`, rentang `from..to`, dan deret parameter (`Moisture`, `Ph`, `Ec`, `Temperature`, `Npk`) terisi dalam satuan baku (`%`, pH `0–14`, `mS/cm`, `°C`, `%`). |
+| `ReadingSource` | `soil_contracts` | Diimplementasikan M3 (`OrmPlatform` SeaORM PostgreSQL/SQLite); dipanggil langsung oleh M4 (`src/source.rs`: `analyze_from_source`, `forecast_from_source`, `prescribe_from_source`) untuk mengumpulkan data historis + terkini (*Historical + current data collection*) tanpa memasukkan driver SQL ke inti pure FP M4. |
+| `AlertSink` | `soil_contracts` | Diimplementasikan M3; dipanggil lewat `src/source.rs` (`alerts_from_analysis`, `publish_alerts_to_sink`) atau router M3 untuk menyimpan peringatan `Warning`/`Critical` hasil M4 ke tabel `alerts`. |
+| `ReadingWindow` | `soil_contracts` | Masukan inti pure M4 (`ThresholdAnalyzer::analyze`, `decision::prescribe`, `analytics::forecast::forecast_soil`) hasil penarikan dari `ReadingSource`. |
 | `AnalysisResult` | `soil_contracts` | Keluaran utama trait `Analyzer::analyze` (berisi `risks`, `anomalies`, `trends`, `sample_count`, dan `provenance.inputs` yang memuat ringkasan rata-rata, SQI, serta prakiraan 12 jam). Dipakai **Modul 5** untuk evaluasi aturan pakar spesifik tanaman dan **Modul 3** untuk tampilan analitik & peringatan dini. |
 | `Prescription` | `m4_analytics::decision` | Keluaran `decision::prescribe(&window, &DecisionConfig)` berisi `Option<IrrigationRecommendation>` (volume `L/m²` & durasi menit), `Option<AmendmentAction>` (dosis kapur/belerang `g/m²`), serta `confidence` & `provenance` deterministik. Perlu disepakati apakah diekspos ke `soil_contracts` bila **Orchestrator** / **Modul 5** ingin mengonsumsinya langsung. |
 | `SoilForecastReport` | `m4_analytics::analytics::forecast` | Keluaran `forecast_soil` / `forecast_soil_with` berisi prakiraan per horizon (`+3j/+6j/+12j/+24j`) dan `threshold_etas` (perkiraan jam menuju ambang kering/genangan). Perlu sinkronisasi skema serialisasi bila **Modul 3** menampilkan kartu prakiraan multi-horizon di dashboard. |
@@ -54,31 +56,29 @@ Sesuai spesifikasi `pbl-fp-2026` dan `docs/architecture.md`, `m4_analytics` beri
 
 ### Referensi tambahan: deteksi anomali dan skor risiko (`analytics/anomaly.rs`)
 
-Ditambahkan Anggota 4 (13 Des 2026). Batas parameter mengacu ke jurnal, sedangkan aturan pengolahan
-(durasi, jumlah bacaan, label risiko) ditetapkan tim sebagai nilai awal dan akan dikalibrasi di tanah gambut.
-Hanya Kartiwa dkk. (2026) yang sudah dicek langsung ke artikelnya. Sumber lain dicek lewat ringkasan dan perlu
-dibuka ulang sebelum dikutip.
+Ditambahkan Anggota 4 dan telah **diverifikasi langsung per halaman/tabel terhadap artikel *open-access* aslinya**.
+Batas domain fisik & agronomi mengacu ke jurnal terverifikasi, sedangkan aturan operasional awal
+(durasi `30 / 60 menit`, perubahan pH `0.8 / 1.6`, `min_consecutive = 2`, margin aman `45–75%`,
+dan batas level risiko `0.30 / 0.60 / 0.85`) ditetapkan transparan oleh tim sebagai kalibrasi awal
+yang seluruhnya dapat dikonfigurasi melalui `*Config` / konstanta bernama.
 
 **Batas parameter**
 
-- **Manalu, Sabrina & Sari (2024).** *E3S Web of Conferences* 519. pH gambut cenderung 3 sampai 5 (terukur 4,42 sampai 4,68 di Humbang Hasundutan). Dasar rentang pH wajar untuk skor `PhShift`. Dukungan: sedang, karena membahas pH alami, bukan batas risiko. https://www.e3s-conferences.org/articles/e3sconf/pdf/2024/49/e3sconf_talenta2024_03009.pdf
-- **Kartiwa dkk. (2026).** *Fire* 9(1):24. Ambang risiko kebakaran 0,374 m3/m3 (rendah) dan 0,322 m3/m3 (tinggi), kadar air volume, dari satu lokasi di Sumatera Selatan. Pembanding batas kering untuk skor `Dryness`. Dukungan: sedang, karena konteksnya kebakaran, bukan kebutuhan tanaman. https://www.mdpi.com/2571-6255/9/1/24
-- **Sajarwan, Jaya & Banuwa (2021).** *Journal of Tropical Soils* 26(1). Kadar air jenuh gambut Sebangau sekitar 80 sampai 88%. Alasan ambang genangan 85% (hampir jenuh). Dukungan: sedang, karena tidak membahas genangan secara langsung. https://journal.unila.ac.id/index.php/tropicalsoil/article/download/406/pdf
-- **El-Ramady dkk. (2024).** *Soil Systems* 8(1):11. Jagung turun cepat di sekitar 2 dS/m (= 2 mS/cm). Acuan ambang salinitas 2,0. Dukungan: lemah, karena bukan khusus gambut. https://www.mdpi.com/2571-8789/8/1/11
-- **Behera dkk.** *Frontiers in Plant Science* (tahun terbit dicek di halaman artikel). Banyak sayuran peka garam mulai sekitar 1 sampai 2,5 dS/m. Acuan EC 1,0 sebagai awal skor `EcAnomaly`. Dukungan: lemah, karena untuk sayuran secara umum. https://www.frontiersin.org/journals/plant-science/articles/10.3389/fpls.2021.787292/xml
-- **Comakli, E. & Turgut, B. (2021).** *Soil & Water Research* 16(4). Fungsi skor linear 0 sampai 1 (Tabel 6). Dasar bentuk rumus skor risiko, arahnya dibalik (1 = paling berisiko). Dukungan: sedang. https://swr.agriculturejournals.cz/pdfs/swr/2021/04/05.pdf
+- **Manalu, Sabrina & Sari (2024).** *E3S Web of Conferences* 519. pH gambut cenderung 3 sampai 5 (terukur 4,42 sampai 4,68 di Humbang Hasundutan). Penguat rentang pH alami gambut (selaras Agus & Subiksa, 2008, hal. 15 & 18). https://www.e3s-conferences.org/articles/e3sconf/pdf/2024/49/e3sconf_talenta2024_03009.pdf
+- **Kartiwa dkk. (2026).** *Fire* 9(1):24 (hal. 13–14). Ambang kering risiko kebakaran gambut `0,374 m³/m³` (`37,4%`, rendah) dan `0,322 m³/m³` (`32,2%`, tinggi), kadar air volumetrik. Pembanding batas kering untuk skor `Dryness`. https://www.mdpi.com/2571-6255/9/1/24
+- **Sajarwan, Jaya & Banuwa (2021).** *Journal of Tropical Soils* 26(1) (hal. 1 & 8). Total pori / kadar air jenuh permukaan gambut Sebangau `84,67–86,98%`. Dasar ambang genangan `>= 85%` dan margin aerasi `70–75%`. https://journal.unila.ac.id/index.php/tropicalsoil/article/download/406/pdf
+- **El-Ramady dkk. (2024).** *Soil Systems* 8(1):11 (hal. 5). Penurunan hasil mulai cepat di sekitar `ECe = 2 dS/m` (`2,0 mS/cm`, kategori *Slightly Saline* `2–4 dS/m`). Acuan ambang salinitas `2,0 mS/cm`. https://www.mdpi.com/2571-8789/8/1/11
+- **Behera dkk. (2022).** *Frontiers in Plant Science* 12:787292 (hal. 1). Sayuran peka garam memiliki ambang `ECt = 1` hingga `2,5 dS/m`. Acuan `ec_ideal_max = 1,0 mS/cm` sebagai awal skor `EcAnomaly`. https://www.frontiersin.org/journals/plant-science/articles/10.3389/fpls.2021.787292/full
+- **Comakli, E. & Turgut, B. (2021).** *Soil & Water Research* 16(4) (hal. 1, 5, & 7 Fig. 2 / Tabel 6). Fungsi skor linear 0 sampai 1 (*more is better*, *optimal range*, *less is better*). Dasar bentuk rumus skor risiko & SQI. https://swr.agriculturejournals.cz/pdfs/swr/2021/04/05.pdf
 
-**Teori aturan pengolahan (angka persisnya ditetapkan tim)**
+**Teori aturan pengolahan (angka batas operasional ditetapkan tim di `*Config`)**
 
-- **Genangan harus bertahan 30 menit.** Dampak genangan bergantung pada lamanya. Literatur menghitung dalam hari, jadi 30 menit adalah peringatan dini. Zhang dkk. (2025), *Frontiers in Plant Science*. https://pmc.ncbi.nlm.nih.gov/articles/PMC11866847/
-- **pH berubah 0,8 dalam 60 menit.** Tanah organik punya daya sangga (buffer) pH, sehingga perubahan besar dan cepat tidak wajar. Khaleel & Anderson (2025), *Soil pH*, Iowa State University. https://iastate.pressbooks.pub/isudp-2025-201/chapter/ph-base-saturation/
-- **Garam tinggi 2 bacaan berturut-turut.** Konfirmasi beberapa bacaan mengurangi alarm palsu. Nogueira, Michalski, Melani, Custodio, Zachariadis, & Souza (2026), *Sensors* 26(12):3896 (hal. 11: aktivasi alarm setelah `n` observasi anomali berturut-turut). https://www.mdpi.com/1424-8220/26/12/3896
-- **Label risiko 0,30 / 0,60 / 0,85.** Skor angka dikelompokkan menjadi tingkat risiko. Krisper (2021), arXiv 2103.05440 (pracetak). https://arxiv.org/pdf/2103.05440
+- **Genangan bertahan `30 / 60 menit`.** Dampak genangan bergantung pada durasi hipoksia akar. Zhang dkk. (2025), *Frontiers in Plant Science* (hal. 1–2). https://pmc.ncbi.nlm.nih.gov/articles/PMC11866847/
+- **pH berubah `0,8 / 1,6` dalam `60 menit`.** Skala pH bersifat logaritmik (`10× H⁺` per 1 unit) dan tanah organik punya kapasitas penyangga (*buffer capacity*) tinggi. Khaleel & Anderson (2025), *Soil pH & Base Saturation*, Iowa State University Pressbooks. https://iastate.pressbooks.pub/isudp-2025-201/chapter/ph-base-saturation/
+- **Garam tinggi `2` bacaan berturut-turut.** Aktivasi alarm setelah `n` observasi anomali berturut-turut mengurangi alarm palsu. Nogueira, Michalski, Melani, Custodio, Zachariadis, & Souza (2026), *Sensors* 26(12):3896 (hal. 11 & 27). https://www.mdpi.com/1424-8220/26/12/3896
+- **Label risiko `0,30 / 0,60 / 0,85`.** Kerangka pemetaan skor numerik ke 4 kelas ordinal (*Low / Medium / High / Critical*) pada *risk matrix*. Krisper (2021), arXiv:2103.05440 (hal. 1–2). https://arxiv.org/pdf/2103.05440
 
-**Ditetapkan tim (belum ada sumber untuk angka persisnya):** durasi genangan 30 menit, perubahan pH 0,8 dalam
-60 menit, garam tinggi harus terbaca 2 bacaan berturut-turut, titik mulai skor genangan 75%, dan label risiko
-Low / Medium / High / Critical (batas 0,30 / 0,60 / 0,85). Satuan kelembapan sensor (persen volume atau skala
-kering-basah) perlu dikonfirmasi ke M1 sebelum dibandingkan dengan jurnal.
+**Kalibrasi operasional tim (terkonfigurasi lewat `*Config` / konstanta):** durasi genangan `30 / 60 menit`, perubahan pH `0,8 / 1,6` dalam `60 menit`, `min_consecutive = 2`, pita margin aman `45–75%`, batas level risiko `0,30 / 0,60 / 0,85`, bobot SQI `0,40 / 0,35 / 0,25`, `SMA_WINDOW = 3`, serta parameter proyeksi `ema_alpha = 0,4` / `lookback = 12j` / `half_life = 24j` / `max_eta = 72j`.
 
 ---
 

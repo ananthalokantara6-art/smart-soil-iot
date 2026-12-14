@@ -6,8 +6,9 @@
 //!   [`evaluate_trend_with`], [`detect_anomalies`], [`evaluate_risks_with`], [`evaluate_risks_full`]
 //! - **Indeks Kualitas Tanah (SQI):** [`calculate_sqi`], [`calculate_sqi_with`], [`classify_sqi`]
 //! - **Prakiraan kondisi tanah multi-horizon:** [`forecast_soil`], [`forecast_soil_with`]
-//! - **Koneksi sumber data M3 (`ReadingSource`):** [`analyze_from_source`],
-//!   [`forecast_from_source`], [`prescribe_from_source`]
+//! - **Koneksi sumber data & peringatan M3 (`ReadingSource` & `AlertSink`):**
+//!   [`analyze_from_source`], [`forecast_from_source`], [`prescribe_from_source`],
+//!   [`alerts_from_analysis`], [`publish_alerts_to_sink`]
 //! - **Sistem Pendukung Keputusan (DSS):** [`prescribe`], [`calculate_irrigation`],
 //!   [`recommend_soil_amendment`]
 
@@ -42,7 +43,10 @@ pub use decision::{
 };
 pub use error::{Result as M4Result, SoilError};
 pub use pipeline::process_soil_pipeline;
-pub use source::{analyze_from_source, forecast_from_source, prescribe_from_source};
+pub use source::{
+    alerts_from_analysis, analyze_from_source, forecast_from_source, prescribe_from_source,
+    publish_alerts_to_sink,
+};
 
 use std::sync::Arc;
 

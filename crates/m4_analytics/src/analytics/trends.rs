@@ -3,6 +3,8 @@
 use chrono::{DateTime, Utc};
 use soil_contracts::{Confidence, Parameter, ReadingWindow, Trend, TrendDirection};
 
+use crate::analytics::ordered_finite_series;
+
 /// Jumlah milidetik dalam satu jam untuk konversi sumbu waktu regresi OLS.
 const MS_PER_HOUR: f64 = 3_600_000.0;
 
@@ -179,7 +181,7 @@ pub fn evaluate_multi_parameter_trends(
     parameters
         .iter()
         .filter_map(|&param| {
-            let series = window.series(param);
+            let series = ordered_finite_series(window, param);
             evaluate_trend(param, &series, confidence)
         })
         .collect()
