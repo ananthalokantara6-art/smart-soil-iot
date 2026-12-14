@@ -44,8 +44,8 @@ impl Default for IrrigationConfig {
     ///   dengan rentang perakaran tanaman hortikultura dangkal pada Allen et al. (1998), FAO-56
     ///   Tabel 22 (mis. stroberi `0.2–0.3 m` / `20–30 cm`, sayuran kecil `0.3–0.5 m`).
     /// - `emitter_flow_lph_per_m2: 25.0`: laju aplikasi irigasi mikro/sprinkler-drip petak
-    ///   (`25 L/jam/m² = 25 mm/jam`; Phocaides, 2007, FAO, Bab 3 & 10, & spesifikasi aktuator M4,
-    ///   dapat diubah per konfigurasi petak).
+    ///   (`25 L/jam/m² = 25 mm/jam`; Phocaides, 2007, FAO, Bab 3 hal. PDF 65 & Bab 6 hal. PDF
+    ///   95–103, serta spesifikasi aktuator M4; dapat diubah per konfigurasi petak).
     fn default() -> Self {
         Self {
             target_moisture_pct: 70.0,
@@ -120,7 +120,7 @@ fn validate(current_moisture_pct: f32, cfg: &IrrigationConfig) -> Result<()> {
 /// Hitung rekomendasi irigasi (volume air dalam `L/m²` dan durasi penyiraman dalam menit).
 ///
 /// Referensi rumus (Allen et al., 1998, FAO-56 Bab 8 Pers. 82; Phocaides, 2007, *Handbook on
-/// Pressurized Irrigation Techniques*, FAO, Bab 3 & 10):
+/// Pressurized Irrigation Techniques*, FAO, Bab 3 hal. PDF 65 & Bab 6 hal. PDF 95–103):
 /// - Volume air (`L/m²`): `V = calculate_water_deficit(current, target, root_depth_cm)`.
 /// - Durasi penyiraman (menit): `t = (V / Q) × 60`, dengan `Q` adalah laju aplikasi emitter
 ///   (`L/jam/m²`), lalu dibulatkan ke atas (`ceil`, minimal 1 menit) agar defisit air
