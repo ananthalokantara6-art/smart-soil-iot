@@ -13,5 +13,5 @@ pub mod overview;
 pub mod plots;
 pub mod store;
 
-pub use orm_store::OrmPlatform;
+pub use orm_store::{OfflineBufferRecord, OrmPlatform, UserRecord};
 pub use store::SqlitePlatform;

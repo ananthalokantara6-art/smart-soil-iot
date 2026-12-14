@@ -4,11 +4,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    ActiveValue::NotSet, ColumnTrait, ConnectOptions, ConnectionTrait, Database,
-    DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder, Schema, Set,
+    ActiveValue::NotSet, ColumnTrait, Condition, ConnectOptions, ConnectionTrait, Database,
+    DatabaseBackend, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder, Schema, Set,
+    Statement,
 };
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{
     Alert, AlertLevel, AlertSink, ContractError, DeviceId, GrowthStage, PlantCatalog, PlantId,
@@ -20,9 +21,33 @@ use soil_contracts::{
 use crate::aggregate::{validate_integrity, validate_reading};
 use crate::devices::DeviceMeta;
 use crate::entity::{
-    alert, device, plant_profile, plot, plot_alias, plot_plant, reading, treatment_rule,
+    alert, device, offline_buffer, plant_profile, plot, plot_alias, plot_plant, reading,
+    treatment_rule, user,
 };
 use crate::plots::PlotMeta;
+
+/// Record akun pengguna untuk persistensi autentikasi & RBAC Modul 2 di database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserRecord {
+    pub username: String,
+    pub user_id: String,
+    pub email: String,
+    pub password_hash: String,
+    pub role: String,
+    pub devices: Vec<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Record antrean data tertunda (offline buffering & upload-on-reconnect) Modul 2 di database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineBufferRecord {
+    pub event_id: String,
+    pub device_id: String,
+    pub raw_json: String,
+    pub protocol: String,
+    pub retry_count: i32,
+    pub created_at: DateTime<Utc>,
+}
 
 const MAX_ALERT_MESSAGE_CHARS: usize = 500;
 
@@ -201,10 +226,40 @@ impl OrmPlatform {
         create_table(&self.db, alert::Entity).await?;
         create_table(&self.db, plot::Entity).await?;
         create_table(&self.db, device::Entity).await?;
+        self.ensure_device_extra_columns().await?;
         create_table(&self.db, plot_alias::Entity).await?;
         create_table(&self.db, plant_profile::Entity).await?;
         create_table(&self.db, plot_plant::Entity).await?;
         create_table(&self.db, treatment_rule::Entity).await?;
+        create_table(&self.db, user::Entity).await?;
+        create_table(&self.db, offline_buffer::Entity).await?;
+        Ok(())
+    }
+
+    async fn ensure_device_extra_columns(&self) -> Result<()> {
+        let backend = self.db.get_database_backend();
+        let statements: &[&str] = match backend {
+            DatabaseBackend::Postgres => &[
+                "ALTER TABLE devices ADD COLUMN IF NOT EXISTS sampling_interval_sec BIGINT",
+                "ALTER TABLE devices ADD COLUMN IF NOT EXISTS owner_username TEXT",
+            ],
+            DatabaseBackend::Sqlite => &[
+                "ALTER TABLE devices ADD COLUMN sampling_interval_sec INTEGER",
+                "ALTER TABLE devices ADD COLUMN owner_username TEXT",
+            ],
+            _ => &[],
+        };
+        for sql in statements {
+            let res = self
+                .db
+                .execute(Statement::from_string(backend, (*sql).to_owned()))
+                .await;
+            match res {
+                Ok(_) => {}
+                Err(err) if err.to_string().to_lowercase().contains("duplicate column") => {}
+                Err(err) => return Err(db_err(err)),
+            }
+        }
         Ok(())
     }
 
@@ -356,6 +411,8 @@ impl OrmPlatform {
             region: Set(meta.region),
             plot_id: Set(meta.plot_id.map(|p| p.to_string())),
             plant: Set(meta.plant),
+            sampling_interval_sec: Set(None),
+            owner_username: Set(None),
         };
 
         let res = device::Entity::insert(model)
@@ -417,6 +474,341 @@ impl OrmPlatform {
             .map_err(db_err)?
             .map(device_from_model)
             .transpose()
+    }
+
+    /// Menyimpan pengaturan jeda kirim data (`sampling_interval_sec`) perangkat ke tabel `devices`.
+    /// Mencocokkan `device_id` maupun `external_id`. Mengembalikan `Ok(true)` jika perangkat ditemukan.
+    pub async fn update_device_sampling_interval(
+        &self,
+        id_or_external: &str,
+        interval_sec: i64,
+    ) -> Result<bool> {
+        let key = id_or_external.trim();
+        if key.is_empty() {
+            return Err(ContractError::Validation("id perangkat kosong".into()));
+        }
+        if interval_sec <= 0 {
+            return Err(ContractError::Validation(
+                "jeda kirim data harus lebih dari 0 detik".into(),
+            ));
+        }
+
+        let Some(existing) = device::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(device::Column::DeviceId.eq(key))
+                    .add(device::Column::ExternalId.eq(key)),
+            )
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(false);
+        };
+
+        let mut active: device::ActiveModel = existing.into();
+        active.sampling_interval_sec = Set(Some(interval_sec));
+        device::Entity::update(active)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(true)
+    }
+
+    /// Membaca `sampling_interval_sec` tersimpan untuk satu perangkat (`device_id` atau `external_id`).
+    pub async fn device_sampling_interval(&self, id_or_external: &str) -> Result<Option<i64>> {
+        let key = id_or_external.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        Ok(device::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(device::Column::DeviceId.eq(key))
+                    .add(device::Column::ExternalId.eq(key)),
+            )
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+            .and_then(|row| row.sampling_interval_sec))
+    }
+
+    /// Daftar semua perangkat yang memiliki `sampling_interval_sec` tersimpan:
+    /// mengembalikan pasangan `(external_id atau device_id, interval_sec)`.
+    pub async fn list_device_sampling_intervals(&self) -> Result<Vec<(String, i64)>> {
+        let rows = device::Entity::find()
+            .filter(device::Column::SamplingIntervalSec.is_not_null())
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let sec = row.sampling_interval_sec?;
+                let key = row.external_id.unwrap_or(row.device_id);
+                Some((key, sec))
+            })
+            .collect())
+    }
+
+    /// Memperbarui pemilik perangkat (`owner_username`) pada tabel `devices`.
+    pub async fn update_device_owner(
+        &self,
+        id_or_external: &str,
+        owner_username: Option<&str>,
+    ) -> Result<bool> {
+        let key = id_or_external.trim();
+        if key.is_empty() {
+            return Err(ContractError::Validation("id perangkat kosong".into()));
+        }
+        let cleaned_owner = owner_username
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+
+        let Some(existing) = device::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(device::Column::DeviceId.eq(key))
+                    .add(device::Column::ExternalId.eq(key)),
+            )
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(false);
+        };
+
+        let mut active: device::ActiveModel = existing.into();
+        active.owner_username = Set(cleaned_owner);
+        device::Entity::update(active)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(true)
+    }
+
+    /// Membaca `owner_username` tersimpan untuk satu perangkat (`device_id` atau `external_id`).
+    pub async fn device_owner(&self, id_or_external: &str) -> Result<Option<String>> {
+        let key = id_or_external.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        Ok(device::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(device::Column::DeviceId.eq(key))
+                    .add(device::Column::ExternalId.eq(key)),
+            )
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+            .and_then(|row| row.owner_username))
+    }
+
+    /// Daftar semua perangkat yang memiliki `owner_username` tersimpan:
+    /// mengembalikan pasangan `(external_id atau device_id, owner_username)`.
+    pub async fn list_device_owners(&self) -> Result<Vec<(String, String)>> {
+        let rows = device::Entity::find()
+            .filter(device::Column::OwnerUsername.is_not_null())
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let owner = row.owner_username?;
+                let key = row.external_id.unwrap_or(row.device_id);
+                Some((key, owner))
+            })
+            .collect())
+    }
+
+    /// Menambah atau memperbarui satu item di tabel `offline_buffer` (antrean kirim ulang M2).
+    pub async fn enqueue_offline_buffer(&self, item: OfflineBufferRecord) -> Result<()> {
+        let event_id = item.event_id.trim();
+        if event_id.is_empty() {
+            return Err(ContractError::Validation("event_id buffer kosong".into()));
+        }
+        let device_id = item.device_id.trim();
+        if device_id.is_empty() {
+            return Err(ContractError::Validation("device_id buffer kosong".into()));
+        }
+
+        let model = offline_buffer::ActiveModel {
+            event_id: Set(event_id.to_string()),
+            device_id: Set(device_id.to_string()),
+            raw_json: Set(item.raw_json),
+            protocol: Set(item.protocol.trim().to_string()),
+            retry_count: Set(item.retry_count.max(0)),
+            created_at_ms: Set(item.created_at.timestamp_millis()),
+        };
+
+        offline_buffer::Entity::insert(model)
+            .on_conflict(
+                OnConflict::column(offline_buffer::Column::EventId)
+                    .update_columns([
+                        offline_buffer::Column::DeviceId,
+                        offline_buffer::Column::RawJson,
+                        offline_buffer::Column::Protocol,
+                        offline_buffer::Column::RetryCount,
+                        offline_buffer::Column::CreatedAtMs,
+                    ])
+                    .to_owned(),
+            )
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Membaca seluruh antrean `offline_buffer` secara FIFO (paling lama di depan).
+    pub async fn list_offline_buffer(&self) -> Result<Vec<OfflineBufferRecord>> {
+        offline_buffer::Entity::find()
+            .order_by_asc(offline_buffer::Column::CreatedAtMs)
+            .order_by_asc(offline_buffer::Column::EventId)
+            .all(&self.db)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(offline_buffer_from_model)
+            .collect()
+    }
+
+    /// Memperbarui jumlah percobaan (`retry_count`) satu item `offline_buffer`.
+    pub async fn update_offline_buffer_retry(
+        &self,
+        event_id: &str,
+        retry_count: i32,
+    ) -> Result<bool> {
+        let key = event_id.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let Some(existing) = offline_buffer::Entity::find_by_id(key.to_string())
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(false);
+        };
+        let mut active: offline_buffer::ActiveModel = existing.into();
+        active.retry_count = Set(retry_count.max(0));
+        offline_buffer::Entity::update(active)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(true)
+    }
+
+    /// Menghapus satu item `offline_buffer` setelah berhasil terkirim ulang.
+    pub async fn remove_offline_buffer(&self, event_id: &str) -> Result<bool> {
+        let key = event_id.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let res = offline_buffer::Entity::delete_by_id(key.to_string())
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    /// Mengosongkan seluruh antrean `offline_buffer`. Mengembalikan jumlah baris yang dihapus.
+    pub async fn clear_offline_buffer(&self) -> Result<u64> {
+        let res = offline_buffer::Entity::delete_many()
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected)
+    }
+
+    /// Daftar seluruh akun pengguna tersimpan di tabel `users` (diurutkan berdasarkan `username`).
+    pub async fn list_users(&self) -> Result<Vec<UserRecord>> {
+        user::Entity::find()
+            .order_by_asc(user::Column::Username)
+            .all(&self.db)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(user_from_model)
+            .collect()
+    }
+
+    /// Mencari satu akun pengguna berdasarkan `username` (case-insensitive / trimmed).
+    pub async fn get_user(&self, username: &str) -> Result<Option<UserRecord>> {
+        let key = username.trim().to_lowercase();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        user::Entity::find_by_id(key)
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+            .map(user_from_model)
+            .transpose()
+    }
+
+    /// Menambah atau memperbarui akun pengguna di tabel `users` (register, ubah role, reset password, perangkat).
+    pub async fn upsert_user(&self, record: UserRecord) -> Result<()> {
+        let username = record.username.trim().to_lowercase();
+        if username.is_empty() {
+            return Err(ContractError::Validation("username kosong".into()));
+        }
+        let role = record.role.trim();
+        if role.is_empty() {
+            return Err(ContractError::Validation("role pengguna kosong".into()));
+        }
+
+        let user_id = if record.user_id.trim().is_empty() {
+            format!("usr-{username}")
+        } else {
+            record.user_id.trim().to_string()
+        };
+        let perangkat_json = encode_json(&record.devices)?;
+
+        let model = user::ActiveModel {
+            username: Set(username),
+            user_id: Set(user_id),
+            email: Set(record.email.trim().to_lowercase()),
+            password_hash: Set(record.password_hash),
+            role: Set(role.to_string()),
+            perangkat_json: Set(perangkat_json),
+            updated_at_ms: Set(record.updated_at.timestamp_millis()),
+        };
+
+        user::Entity::insert(model)
+            .on_conflict(
+                OnConflict::column(user::Column::Username)
+                    .update_columns([
+                        user::Column::UserId,
+                        user::Column::Email,
+                        user::Column::PasswordHash,
+                        user::Column::Role,
+                        user::Column::PerangkatJson,
+                        user::Column::UpdatedAtMs,
+                    ])
+                    .to_owned(),
+            )
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Menghapus akun pengguna dari tabel `users`. Mengembalikan `Ok(true)` jika terhapus.
+    pub async fn delete_user(&self, username: &str) -> Result<bool> {
+        let key = username.trim().to_lowercase();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let res = user::Entity::delete_by_id(key)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected > 0)
     }
 
     pub async fn window_for_device(
@@ -585,6 +977,30 @@ fn encode_json<T: Serialize>(value: &T) -> Result<String> {
 
 fn decode_json<T: DeserializeOwned>(raw: &str) -> Result<T> {
     serde_json::from_str(raw).map_err(|e| ContractError::Storage(e.to_string()))
+}
+
+fn offline_buffer_from_model(m: offline_buffer::Model) -> Result<OfflineBufferRecord> {
+    Ok(OfflineBufferRecord {
+        event_id: m.event_id,
+        device_id: m.device_id,
+        raw_json: m.raw_json,
+        protocol: m.protocol,
+        retry_count: m.retry_count,
+        created_at: parse_time(m.created_at_ms)?,
+    })
+}
+
+fn user_from_model(m: user::Model) -> Result<UserRecord> {
+    let devices: Vec<String> = decode_json(&m.perangkat_json)?;
+    Ok(UserRecord {
+        username: m.username,
+        user_id: m.user_id,
+        email: m.email,
+        password_hash: m.password_hash,
+        role: m.role,
+        devices,
+        updated_at: parse_time(m.updated_at_ms)?,
+    })
 }
 
 fn plant_from_model(m: plant_profile::Model) -> Result<PlantProfile> {
@@ -816,5 +1232,96 @@ mod tests {
         assert_eq!(v2.len(), 1);
         assert_eq!(v2[0].version, "v2");
         assert_eq!(v2[0].action, "Siram 2x");
+    }
+
+    #[tokio::test]
+    async fn orm_device_sampling_interval_and_users_crud() {
+        let db = OrmPlatform::open_in_memory().await.unwrap();
+        let dev_id = DeviceId::new();
+        db.register_device(DeviceMeta {
+            device_id: dev_id,
+            external_id: Some("esp32-gambut-01".into()),
+            name: "Node Gambut 01".into(),
+            region: Some("Kalimantan".into()),
+            plot_id: None,
+            plant: Some("nanas".into()),
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            db.device_sampling_interval("esp32-gambut-01")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(db
+            .update_device_sampling_interval("esp32-gambut-01", 30)
+            .await
+            .unwrap());
+        assert_eq!(
+            db.device_sampling_interval("esp32-gambut-01")
+                .await
+                .unwrap(),
+            Some(30)
+        );
+        assert_eq!(
+            db.list_device_sampling_intervals().await.unwrap(),
+            vec![("esp32-gambut-01".to_string(), 30)]
+        );
+        assert!(db
+            .update_device_sampling_interval("esp32-gambut-01", 0)
+            .await
+            .is_err());
+
+        db.upsert_user(UserRecord {
+            username: "petani_budi".into(),
+            user_id: "usr-petani-budi".into(),
+            email: "budi@gambut.id".into(),
+            password_hash: "Budi1234".into(),
+            role: "Operator".into(),
+            devices: vec!["esp32-gambut-01".into()],
+            updated_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+        let fetched = db.get_user("petani_budi").await.unwrap().unwrap();
+        assert_eq!(fetched.role, "Operator");
+        assert_eq!(fetched.devices, vec!["esp32-gambut-01"]);
+        assert_eq!(db.list_users().await.unwrap().len(), 1);
+
+        assert!(db.delete_user("petani_budi").await.unwrap());
+        assert!(db.get_user("petani_budi").await.unwrap().is_none());
+
+        assert!(db
+            .update_device_owner("esp32-gambut-01", Some("petani_budi"))
+            .await
+            .unwrap());
+        assert_eq!(
+            db.device_owner("esp32-gambut-01").await.unwrap().as_deref(),
+            Some("petani_budi")
+        );
+        assert_eq!(
+            db.list_device_owners().await.unwrap(),
+            vec![("esp32-gambut-01".to_string(), "petani_budi".to_string())]
+        );
+
+        db.enqueue_offline_buffer(OfflineBufferRecord {
+            event_id: "evt-001".into(),
+            device_id: "esp32-gambut-01".into(),
+            raw_json: r#"{"moisture":64.5}"#.into(),
+            protocol: "HTTP".into(),
+            retry_count: 0,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        assert!(db.update_offline_buffer_retry("evt-001", 2).await.unwrap());
+        let queued = db.list_offline_buffer().await.unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].retry_count, 2);
+        assert!(db.remove_offline_buffer("evt-001").await.unwrap());
+        assert!(db.list_offline_buffer().await.unwrap().is_empty());
     }
 }
