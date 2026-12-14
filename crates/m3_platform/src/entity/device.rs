@@ -11,6 +11,8 @@ pub struct Model {
     pub region: Option<String>,
     pub plot_id: Option<String>,
     pub plant: Option<String>,
+    pub sampling_interval_sec: Option<i64>,
+    pub owner_username: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
