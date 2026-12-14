@@ -82,11 +82,17 @@ impl Default for ForecastConfig {
     ///   72 jam ekstrapolasi linear tidak lagi reliabel untuk pengambilan keputusan lapangan).
     fn default() -> Self {
         Self {
+            // Hyndman & Athanasopoulos (2021), FPP3 Bab 8 §8.1 Pers. 8.1 (0 <= α <= 1); 0.4 = kalibrasi tim
             ema_alpha: 0.4,
+            // Kalibrasi operasional tim: 12 jam (setengah siklus diurnal) untuk tren terkini
             lookback_hours: 12.0,
+            // Kalibrasi operasional tim: peluruhan keyakinan menjadi setengah pada horizon +24 jam
             half_life_hours: 24.0,
+            // Sajarwan et al. (2021), J. Tropical Soils 26(1), PDF hal. 1 & 8 (jenuh pori 84.67–86.98%)
             moisture_wet_threshold_pct: 85.0,
+            // Kartiwa et al. (2026), Fire 9(1):24, PDF hal. 13–14 (kering 32.2–37.4%); 45% = margin tim
             moisture_dry_threshold_pct: 45.0,
+            // Kalibrasi operasional tim: batas pelaporan ETA ekstrapolasi linear 72 jam (3 hari)
             max_eta_hours: 72.0,
             sqi_config: SqiConfig::default(),
             risk_config: RiskConfig::default(),

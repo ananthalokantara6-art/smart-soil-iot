@@ -52,8 +52,11 @@ impl Default for SqiWeights {
     ///   bobot operasional `0.40 / 0.35 / 0.25` ditetapkan tim dan dapat dikustomisasi lewat `SqiWeights`.
     fn default() -> Self {
         Self {
+            // Wienhold et al. (2009), PDF hal. 2 & 4; Agus & Subiksa (2008), PDF hal. 12; 0.40 = bobot tim
             moisture: 0.40,
+            // Agus & Subiksa (2008), PDF hal. 15 (kemasaman gambut); Comakli & Turgut (2021), PDF hal. 1 & 5; 0.35 = bobot tim
             ph: 0.35,
+            // Comakli & Turgut (2021), PDF hal. 1 & 5 (Weighted SQI); 0.25 = bobot tim (total = 1.00)
             ec: 0.25,
         }
     }
@@ -104,13 +107,21 @@ impl Default for SqiConfig {
     ///   stres berat FAO-29 Tabel 1) menghasilkan sub-skor `0.0`.
     fn default() -> Self {
         Self {
+            // Kartiwa et al. (2026), Fire 9(1):24, PDF hal. 13–14 (kering 32.2–37.4%); 45% = margin tim
             moisture_ideal_min: 45.0,
+            // Sajarwan et al. (2021), J. Tropical Soils 26(1), PDF hal. 1 & 8 (jenuh 84.67–86.98%); 75% = margin tim
             moisture_ideal_max: 75.0,
+            // Agus & Subiksa (2008), PDF hal. 12 (kering tak balik): deviasi 30% (turun ke 15%) -> skor 0
             moisture_tolerance: 30.0,
+            // Agus & Subiksa (2008), Lahan Gambut (ICRAF), PDF hal. 15 (pH alami gambut 3–5)
             ph_ideal_min: 3.5,
+            // Agus & Subiksa (2008), PDF hal. 18 (pengapuran gambut cukup sampai pH 5; batas atas 5.5)
             ph_ideal_max: 5.5,
+            // Khaleel & Anderson (2025), ISU Pressbooks (ΔpH 2.0 = 100x perubahan H+ pada skala logaritmik)
             ph_tolerance: 2.0,
+            // Behera et al. (2022), Frontiers in Plant Science, PDF hal. 1 (ambang peka 1–2.5 dS/m)
             ec_ideal_max: 1.0,
+            // Ayers & Westcot (1985), FAO-29 Rev. 1, Tabel 1 (1.0 + 2.0 = 3.0 dS/m batas Severe)
             ec_tolerance: 2.0,
             weights: SqiWeights::default(),
         }
@@ -120,11 +131,11 @@ impl Default for SqiConfig {
 const WEIGHT_SUM_EPSILON: f64 = 1e-6;
 /// Skala maksimum sub-skor dan skor komposit SQI (0–100).
 const SQI_MAX_SCORE: f64 = 100.0;
-/// Batas bawah skor SQI untuk kategori `Excellent` (Negrete-Rodríguez et al., 2024, Tabel 2).
+/// Batas bawah skor SQI untuk kategori `Excellent` (Negrete-Rodríguez et al., 2024, PDF hal. 5, Tabel 2: `0.80–1.00`).
 pub const SQI_EXCELLENT_MIN: f64 = 80.0;
-/// Batas bawah skor SQI untuk kategori `Good` (Negrete-Rodríguez et al., 2024, Tabel 2).
+/// Batas bawah skor SQI untuk kategori `Good` (Negrete-Rodríguez et al., 2024, PDF hal. 5, Tabel 2: `0.60–0.79`).
 pub const SQI_GOOD_MIN: f64 = 60.0;
-/// Batas bawah skor SQI untuk kategori `Moderate` (Negrete-Rodríguez et al., 2024, Tabel 2).
+/// Batas bawah skor SQI untuk kategori `Moderate` (Negrete-Rodríguez et al., 2024, PDF hal. 5, Tabel 2: `0.40–0.59`).
 pub const SQI_MODERATE_MIN: f64 = 40.0;
 
 /// Validasi rentang fisik parameter tanah (kelembapan 0–100%, pH 0–14, EC >= 0).

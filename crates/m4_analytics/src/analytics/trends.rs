@@ -97,10 +97,15 @@ pub struct TrendThresholds {
 impl Default for TrendThresholds {
     fn default() -> Self {
         Self {
+            // Skala 0–100% VWC (FAO-56 Bab 8 / spesifikasi sensor); deadband 0.5%/jam = kalibrasi tim
             moisture_pct_per_hour: 0.5,
+            // Resolusi & drift termal sensor suhu tanah (DS18B20 ±0.5 °C); 0.5 °C/jam = kalibrasi tim
             temperature_c_per_hour: 0.5,
+            // Skala NPK 0–100% (1 step ≈ 0.33% dari Modul 1); deadband 0.5%/jam = kalibrasi tim
             npk_pct_per_hour: 0.5,
+            // Khaleel & Anderson (2025), ISU Pressbooks (pH logaritmik 10x H+); 0.05/jam = kalibrasi tim
             ph_per_hour: 0.05,
+            // Ayers & Westcot (1985), FAO-29 Rev. 1, Tabel 1 (rentang 0–3+ dS/m); 0.05/jam = kalibrasi tim
             ec_ms_cm_per_hour: 0.05,
         }
     }

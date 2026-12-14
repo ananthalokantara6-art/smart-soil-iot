@@ -48,8 +48,11 @@ impl Default for IrrigationConfig {
     ///   95–103, serta spesifikasi aktuator M4; dapat diubah per konfigurasi petak).
     fn default() -> Self {
         Self {
+            // Sajarwan et al. (2021), J. Tropical Soils 26(1), PDF hal. 1 (jenuh 84.67–86.98%; margin aerasi ~15%)
             target_moisture_pct: 70.0,
+            // Allen et al. (1998), FAO-56 Bab 8 Tabel 22 (perakaran dangkal, mis. stroberi 0.2–0.3 m = 20–30 cm)
             root_depth_cm: 25.0,
+            // Phocaides (2007), FAO Bab 3 (PDF hal. 65), Bab 6 (PDF hal. 95–103) & Bab 8 (PDF hal. 145)
             emitter_flow_lph_per_m2: 25.0,
         }
     }

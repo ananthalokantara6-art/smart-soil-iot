@@ -34,8 +34,11 @@ impl SoilTexture {
     ///   konservatif `150 / 250 / 350 g/m²` (`1.5 / 2.5 / 3.5 t/ha`) per kenaikan 1.0 unit pH.
     pub fn lime_g_m2_per_ph(self) -> f32 {
         match self {
+            // Landscape South Australia, Soil Lime Notepad, PDF hal. 2 & spesifikasi M4 (1.5 t/ha/ΔpH)
             SoilTexture::Sandy => 150.0,
+            // Landscape South Australia, PDF hal. 2 & Khaleel & Anderson (2025), ISU Pressbooks (2.5 t/ha/ΔpH)
             SoilTexture::Loamy => 250.0,
+            // Landscape South Australia, PDF hal. 2 & Khaleel & Anderson (2025), ISU Pressbooks (3.5 t/ha/ΔpH)
             SoilTexture::Clayey => 350.0,
         }
     }
@@ -50,8 +53,11 @@ impl SoilTexture {
     ///   untuk liat (`≈ 73.2 g/m²`) — selaras dengan nilai `30 / 50 / 70 g/m²` di sini.
     pub fn sulfur_g_m2_per_ph(self) -> f32 {
         match self {
+            // Mickelbart et al., Purdue Extension HO-241-W, PDF hal. 3 Tabel (-1/3 pasir ≈ 32.5 g/m²)
             SoilTexture::Sandy => 30.0,
+            // Mickelbart et al., Purdue Extension HO-241-W, PDF hal. 3 Tabel (1.0 lb/100 sq ft ≈ 48.8 g/m²)
             SoilTexture::Loamy => 50.0,
+            // Mickelbart et al., Purdue Extension HO-241-W, PDF hal. 3 Tabel (+1/2 liat ≈ 73.2 g/m²)
             SoilTexture::Clayey => 70.0,
         }
     }
@@ -82,6 +88,7 @@ impl AmendmentConfig {
     /// sebagai taksiran awal yang dapat dikalibrasi ulang lewat field `AmendmentConfig`
     /// sesuai tingkat kematangan gambut lokal.
     pub fn peatland() -> Self {
+        // Agus & Subiksa (2008), Lahan Gambut (ICRAF), PDF hal. 15 & 18 (pH alami 3–5, kapur cukup ke pH 5)
         Self::for_texture(SoilTexture::Loamy, 3.5, 5.5)
     }
 
@@ -103,6 +110,7 @@ impl Default for AmendmentConfig {
     ///   lahan gambut (`pH 3.5–5.5`). Untuk rekomendasi ameliorasi lahan gambut, gunakan
     ///   `AmendmentConfig::peatland()` atau `AmendmentConfig::for_texture(...)`.
     fn default() -> Self {
+        // Mickelbart et al., Purdue Extension HO-241-W, PDF hal. 2 (tanah mineral 6.0–6.5) & spec M4 (6.0–6.8)
         Self::for_texture(SoilTexture::Loamy, 6.0, 6.8)
     }
 }

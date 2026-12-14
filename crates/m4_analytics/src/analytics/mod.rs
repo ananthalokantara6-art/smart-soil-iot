@@ -99,9 +99,10 @@ pub(crate) fn quality_weighted_confidence(window: &ReadingWindow) -> Confidence 
         .filter(|r| r.is_usable() && r.moisture_pct.is_finite())
         .map(|r| match r.quality {
             QualityFlag::Good => 1.0,
-            QualityFlag::Suspect => 0.5,
+            QualityFlag::Suspect => 0.5, // penalti setengah bobot (kalibrasi operasional tim)
             _ => 0.0,
         })
         .sum();
+    // Holmes, Illowsky, & Dean (2023), OpenStax BizStats 2e, Bab 7.1 ("30 observations or more")
     Confidence::new(effective_samples / 30.0)
 }

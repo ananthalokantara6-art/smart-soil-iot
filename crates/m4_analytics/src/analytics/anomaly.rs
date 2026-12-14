@@ -42,8 +42,11 @@ impl Default for WaterloggingConfig {
     ///   penyaring lonjakan sesaat.
     fn default() -> Self {
         Self {
+            // Sajarwan et al. (2021), J. Tropical Soils 26(1), PDF hal. 1 & 8 (jenuh pori 84.67–86.98%)
             moisture_threshold_pct: 85.0,
+            // Zhang et al. (2025), Frontiers in Plant Science, PDF hal. 1–2; batas 30 mnt = kalibrasi tim
             min_duration: Duration::minutes(30),
+            // Zhang et al. (2025), PDF hal. 1–2 (durasi berkepanjangan); batas 60 mnt = kalibrasi tim
             high_severity_duration: Duration::minutes(60),
         }
     }
@@ -71,8 +74,11 @@ impl Default for AcidShockConfig {
     ///   lapangan).
     fn default() -> Self {
         Self {
+            // Khaleel & Anderson (2025), ISU Pressbooks (pH logaritmik 10x H+); 0.8 = kalibrasi tim
             min_drop: 0.8,
+            // Khaleel & Anderson (2025), ISU Pressbooks; eskalasi kritis 1.6 = kalibrasi tim
             critical_drop: 1.6,
+            // Khaleel & Anderson (2025), ISU Pressbooks (buffer capacity); 60 mnt = kalibrasi tim
             max_interval: Duration::minutes(60),
         }
     }
@@ -99,8 +105,11 @@ impl Default for SalinityConfig {
     ///   pembacaan anomali berturut-turut mengurangi alarm palsu (nilai awal `2` ditetapkan tim).
     fn default() -> Self {
         Self {
+            // El-Ramady et al. (2024), Soil Systems 8(1):11, PDF hal. 5 (ECe ~2 dS/m) & FAO-29 Tabel 1
             ec_threshold_ms_cm: 2.0,
+            // Ayers & Westcot (1985), FAO-29 Rev. 1, Tabel 1 (> 3.0 dS/m = Severe restriction)
             severe_ec_threshold_ms_cm: 3.0,
+            // Nogueira et al. (2026), Sensors 26(12):3896, PDF hal. 11 (n consecutive); 2 = kalibrasi tim
             min_consecutive: 2,
         }
     }
@@ -323,12 +332,13 @@ pub fn detect_anomalies(window: &ReadingWindow) -> Vec<Anomaly> {
 // ---------- skor risiko ----------
 
 /// Batas skor risiko ternormalisasi untuk kategori `Critical` (`[0.85, 1.0]`).
-/// Pemetaan 4 kelas risiko mengikuti kerangka Krisper (2021, arXiv:2103.05440, hal. 1)
-/// dengan batas kalibrasi operasional M4.
+/// Krisper (2021, arXiv:2103.05440, PDF hal. 1–2: 4 kelas risiko ordinal); 0.85 = kalibrasi tim.
 pub const RISK_CRITICAL_MIN: f32 = 0.85;
-/// Batas skor risiko ternormalisasi untuk kategori `High` (`[0.60, 0.85)`, Krisper, 2021, hal. 1).
+/// Batas skor risiko ternormalisasi untuk kategori `High` (`[0.60, 0.85)`).
+/// Krisper (2021, arXiv:2103.05440, PDF hal. 1–2); 0.60 = kalibrasi tim.
 pub const RISK_HIGH_MIN: f32 = 0.60;
-/// Batas skor risiko ternormalisasi untuk kategori `Medium` (`[0.30, 0.60)`, Krisper, 2021, hal. 1).
+/// Batas skor risiko ternormalisasi untuk kategori `Medium` (`[0.30, 0.60)`).
+/// Krisper (2021, arXiv:2103.05440, PDF hal. 1–2); 0.30 = kalibrasi tim.
 pub const RISK_MEDIUM_MIN: f32 = 0.30;
 
 /// Rata-rata parameter pada jendela data, masukan untuk skor risiko.
@@ -382,14 +392,23 @@ impl Default for RiskConfig {
     ///   FAO-29 Tabel 1 (`> 3.0 dS/m` pembatasan salinitas berat, skor risiko `1.0`).
     fn default() -> Self {
         Self {
+            // Sajarwan et al. (2021), PDF hal. 1 (jenuh 84.67–86.98%); margin atas 75% = kalibrasi tim
             moisture_wet_start_pct: 75.0,
+            // Comakli & Turgut (2021), PDF hal. 5 & 7 (Tabel 6): skala linear 75% -> 95% (skor 1.0)
             moisture_wet_scale_pct: 20.0,
+            // Kartiwa et al. (2026), Fire 9(1):24, PDF hal. 13–14 (kering 32.2–37.4%); 45% = margin tim
             moisture_dry_start_pct: 45.0,
+            // Agus & Subiksa (2008), PDF hal. 12 (kering tak balik): skala linear 45% -> 20% (skor 1.0)
             moisture_dry_scale_pct: 25.0,
+            // Agus & Subiksa (2008), Lahan Gambut (ICRAF), PDF hal. 15 (pH alami gambut 3–5)
             ph_ideal_min: 3.5,
+            // Agus & Subiksa (2008), PDF hal. 18 (pengapuran gambut cukup sampai pH 5; batas atas 5.5)
             ph_ideal_max: 5.5,
+            // Khaleel & Anderson (2025), ISU Pressbooks (ΔpH 1.0 = 10x perubahan konsentrasi H+)
             ph_scale: 1.0,
+            // Behera et al. (2022), Frontiers in Plant Science, PDF hal. 1 (sayuran peka 1–2.5 dS/m)
             ec_ideal_max: 1.0,
+            // Ayers & Westcot (1985), FAO-29 Rev. 1, Tabel 1 (1.0 + 2.0 = 3.0 dS/m batas Severe)
             ec_scale: 2.0,
         }
     }
