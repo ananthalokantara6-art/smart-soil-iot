@@ -181,7 +181,7 @@ pub fn decay_confidence(base: Confidence, horizon_hours: f32, half_life_hours: f
 }
 
 fn classify_direction(param: Parameter, slope_per_hour: f32) -> TrendDirection {
-    let threshold = trends::trend_threshold(param);
+    let threshold = trends::TrendThresholds::default().for_parameter(param);
     if slope_per_hour > threshold {
         TrendDirection::Rising
     } else if slope_per_hour < -threshold {

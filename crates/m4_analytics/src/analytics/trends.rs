@@ -119,11 +119,6 @@ impl TrendThresholds {
     }
 }
 
-/// Ambang sensitivitas perubahan per jam bawaan (*deadband* noise) untuk satu parameter tanah.
-pub fn trend_threshold(param: Parameter) -> f32 {
-    TrendThresholds::default().for_parameter(param)
-}
-
 /// Evaluasi tren per jam untuk parameter tertentu dengan konfigurasi ambang kustom.
 ///
 /// Menghitung kemiringan regresi linear per jam dan mengklasifikasikan arahnya menjadi

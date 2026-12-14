@@ -30,7 +30,7 @@ pub use analytics::sqi::{
 };
 pub use analytics::trends::{
     drying_rate_regression, evaluate_multi_parameter_trends, evaluate_trend, evaluate_trend_with,
-    slope_per_hour, trend_threshold, TrendThresholds,
+    slope_per_hour, TrendThresholds,
 };
 pub use decision::{
     calculate_irrigation, calculate_water_deficit, prescribe, recommend_soil_amendment,
