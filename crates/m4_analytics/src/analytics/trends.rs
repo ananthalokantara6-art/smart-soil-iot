@@ -3,6 +3,9 @@
 use chrono::{DateTime, Utc};
 use soil_contracts::{Confidence, Parameter, ReadingWindow, Trend, TrendDirection};
 
+/// Jumlah milidetik dalam satu jam untuk konversi sumbu waktu regresi OLS.
+const MS_PER_HOUR: f64 = 3_600_000.0;
+
 /// Menghitung kemiringan regresi linear (*Ordinary Least Squares*) dalam satuan per jam.
 ///
 /// Mengekspresikan laju perubahan nilai terhadap waktu (mis. laju pengeringan kelembapan
@@ -26,7 +29,7 @@ pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
     let elapsed_hours: Vec<f64> = points
         .iter()
         .map(|(timestamp, _)| {
-            timestamp.signed_duration_since(start).num_milliseconds() as f64 / 3_600_000.0
+            timestamp.signed_duration_since(start).num_milliseconds() as f64 / MS_PER_HOUR
         })
         .collect();
     let n = points.len() as f64;
@@ -65,53 +68,74 @@ pub fn slope_per_hour(points: &[(DateTime<Utc>, f32)]) -> Option<f32> {
     slope.is_finite().then_some(slope)
 }
 
-/// Ambang sensitivitas perubahan per jam (*deadband* noise) untuk mengklasifikasikan arah tren
-/// pada masing-masing parameter tanah.
+/// Konfigurasi ambang sensitivitas perubahan per jam (*deadband* noise) untuk mengklasifikasikan
+/// arah tren (`Rising`, `Falling`, `Stable`) tiap parameter tanah.
 ///
-/// Setiap parameter dipisahkan secara eksplisit karena memiliki satuan dan resolusi fisik berbeda:
-/// - `Moisture` (`0.5 %/jam`): skala 0–100% VWC; perubahan < 0.5%/jam setara noise fluktuasi
-///   sensor kapasitif/TDR standar (~±1–2% VWC; FAO-56 / spesifikasi sensor tanah IoT).
-/// - `Temperature` (`0.5 °C/jam`): perubahan < 0.5 °C/jam berada dalam pita resolusi & drift
-///   termal harian sensor suhu tanah (mis. DS18B20 ±0.5 °C).
-/// - `Npk` (`0.5 %/jam`): sensor NPK serial 3-kabel Modul 1 memetakan indeks kesuburan
-///   komposit (`0..300`) secara linear ke skala `0–100%` (`(base + value) / 3.0`), sehingga
-///   resolusi kuantisasi 1 step bulat setara `1/3 ≈ 0.33%`. Deadband `0.5%/jam` (~1.5 step)
-///   menyaring jitter ±1 digit kuantisasi sekaligus selaras dengan skala `0–100%` kelembapan.
-/// - `Ph` (`0.05 unit pH/jam`): rentang biologis pH sangat sempit (0–14, efektif 3.5–8.0) dan
-///   bersifat logaritmik (Khaleel & Anderson, 2025, ISU Pressbooks), sehingga pergeseran
-///   0.05/jam (0.6 unit/12 jam) sudah bermakna secara agronomis.
-/// - `Ec` (`0.05 mS/cm/jam`): rentang operasional EC umumnya 0–4 mS/cm (FAO-29, Ayers &
-///   Westcot, 1985), sehingga perubahan 0.05 mS/cm/jam (0.6 mS/cm dalam 12 jam) cukup
-///   signifikan untuk menandai tren akumulasi garam atau pencucian hara.
-pub fn trend_threshold(param: Parameter) -> f32 {
-    match param {
-        Parameter::Moisture => 0.5,
-        Parameter::Temperature => 0.5,
-        Parameter::Npk => 0.5,
-        Parameter::Ph => 0.05,
-        Parameter::Ec => 0.05,
+/// Seluruh ambang dipisahkan dalam struct konfigurasi agar dapat dikalibrasi per jenis sensor
+/// atau komoditas tanpa angka tertanam:
+/// - `moisture_pct_per_hour` (`0.5 %/jam`): skala 0–100% VWC; perubahan < 0.5%/jam setara noise
+///   fluktuasi sensor kapasitif/TDR standar (~±1–2% VWC; FAO-56 / spesifikasi sensor tanah IoT).
+/// - `temperature_c_per_hour` (`0.5 °C/jam`): berada dalam pita resolusi & drift termal harian
+///   sensor suhu tanah (mis. DS18B20 ±0.5 °C).
+/// - `npk_pct_per_hour` (`0.5 %/jam`): sensor NPK serial 3-kabel Modul 1 memetakan indeks
+///   kesuburan komposit (`0..300`) secara linear ke skala `0–100%` (`(base + value) / 3.0`),
+///   sehingga 1 step bulat setara `1/3 ≈ 0.33%`; deadband `0.5%/jam` menyaring jitter ±1 step.
+/// - `ph_per_hour` (`0.05 unit pH/jam`): rentang biologis pH sempit (efektif 3.5–8.0) dan
+///   logaritmik (Khaleel & Anderson, 2025, ISU Pressbooks), sehingga 0.05/jam (0.6 unit/12 jam)
+///   sudah bermakna secara agronomis.
+/// - `ec_ms_cm_per_hour` (`0.05 mS/cm/jam`): rentang operasional EC umumnya 0–4 mS/cm (FAO-29,
+///   Ayers & Westcot, 1985), sehingga 0.05 mS/cm/jam (0.6 mS/cm per 12 jam) cukup signifikan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrendThresholds {
+    pub moisture_pct_per_hour: f32,
+    pub temperature_c_per_hour: f32,
+    pub npk_pct_per_hour: f32,
+    pub ph_per_hour: f32,
+    pub ec_ms_cm_per_hour: f32,
+}
+
+impl Default for TrendThresholds {
+    fn default() -> Self {
+        Self {
+            moisture_pct_per_hour: 0.5,
+            temperature_c_per_hour: 0.5,
+            npk_pct_per_hour: 0.5,
+            ph_per_hour: 0.05,
+            ec_ms_cm_per_hour: 0.05,
+        }
     }
 }
 
-/// Evaluasi tren per jam untuk parameter tertentu (kelembapan, pH, EC, atau suhu).
+impl TrendThresholds {
+    /// Mengembalikan ambang sensitivitas (*deadband*) per jam untuk parameter tertentu.
+    pub fn for_parameter(&self, param: Parameter) -> f32 {
+        match param {
+            Parameter::Moisture => self.moisture_pct_per_hour,
+            Parameter::Temperature => self.temperature_c_per_hour,
+            Parameter::Npk => self.npk_pct_per_hour,
+            Parameter::Ph => self.ph_per_hour,
+            Parameter::Ec => self.ec_ms_cm_per_hour,
+        }
+    }
+}
+
+/// Ambang sensitivitas perubahan per jam bawaan (*deadband* noise) untuk satu parameter tanah.
+pub fn trend_threshold(param: Parameter) -> f32 {
+    TrendThresholds::default().for_parameter(param)
+}
+
+/// Evaluasi tren per jam untuk parameter tertentu dengan konfigurasi ambang kustom.
 ///
-/// Menghitung kemiringan regresi linear per jam dan mengklasifikasikan arahnya
-/// menjadi `Rising`, `Falling`, atau `Stable` berdasarkan ambang sensitivitas
-/// parameter yang bersangkutan.
-///
-/// Penggunaan di sistem:
-/// - Dipanggil oleh `pipeline::process_soil_pipeline` untuk setiap parameter terpantau
-///   dan disimpan ke `AnalysisResult.trends`.
-/// - Hasil klasifikasi `TrendDirection` (`Rising`/`Falling`/`Stable`) dikonsumsi oleh
-///   `presentation.rs` untuk ringkasan status lahan serta diselaraskan dengan proyeksi
-///   `analytics::forecast`.
-pub fn evaluate_trend(
+/// Menghitung kemiringan regresi linear per jam dan mengklasifikasikan arahnya menjadi
+/// `Rising`, `Falling`, atau `Stable` berdasarkan [`TrendThresholds`].
+pub fn evaluate_trend_with(
     param: Parameter,
     points: &[(DateTime<Utc>, f32)],
     confidence: Confidence,
+    thresholds: &TrendThresholds,
 ) -> Option<Trend> {
     let slope = slope_per_hour(points)?;
-    let threshold = trend_threshold(param);
+    let threshold = thresholds.for_parameter(param);
     let direction = if slope > threshold {
         TrendDirection::Rising
     } else if slope < -threshold {
@@ -126,6 +150,22 @@ pub fn evaluate_trend(
         slope_per_hour: slope,
         confidence,
     })
+}
+
+/// Evaluasi tren per jam untuk parameter tertentu menggunakan ambang bawaan [`TrendThresholds::default`].
+///
+/// Penggunaan di sistem:
+/// - Dipanggil oleh `pipeline::process_soil_pipeline` untuk setiap parameter terpantau
+///   dan disimpan ke `AnalysisResult.trends`.
+/// - Hasil klasifikasi `TrendDirection` (`Rising`/`Falling`/`Stable`) dikonsumsi oleh
+///   `presentation.rs` untuk ringkasan status lahan serta diselaraskan dengan proyeksi
+///   `analytics::forecast`.
+pub fn evaluate_trend(
+    param: Parameter,
+    points: &[(DateTime<Utc>, f32)],
+    confidence: Confidence,
+) -> Option<Trend> {
+    evaluate_trend_with(param, points, confidence, &TrendThresholds::default())
 }
 
 /// Mengevaluasi tren per jam untuk beberapa parameter sekaligus dari satu `ReadingWindow`.

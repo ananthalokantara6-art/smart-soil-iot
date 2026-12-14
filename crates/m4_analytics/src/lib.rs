@@ -1,10 +1,44 @@
 //! M4 - Soil Analytics and Decision Support.
+//!
+//! Seluruh pilar utama Modul 4 diekspos langsung di root crate:
+//! - **Pipeline analitik terpadu:** [`process_soil_pipeline`], [`ThresholdAnalyzer`]
+//! - **Statistik, tren, anomali & risiko:** [`analytics::statistics`], [`evaluate_trend`],
+//!   [`evaluate_trend_with`], [`detect_anomalies`], [`evaluate_risks_with`], [`evaluate_risks_full`]
+//! - **Indeks Kualitas Tanah (SQI):** [`calculate_sqi`], [`calculate_sqi_with`], [`classify_sqi`]
+//! - **Prakiraan kondisi tanah multi-horizon:** [`forecast_soil`], [`forecast_soil_with`]
+//! - **Sistem Pendukung Keputusan (DSS):** [`prescribe`], [`calculate_irrigation`],
+//!   [`recommend_soil_amendment`]
 
 pub mod analytics;
 pub mod decision;
 pub mod error;
 pub mod pipeline;
 pub mod presentation;
+
+pub use analytics::anomaly::{
+    detect_anomalies, evaluate_risks, evaluate_risks_full, evaluate_risks_with,
+    is_physically_valid, AcidShockConfig, RiskConfig, RiskInputs, SalinityConfig,
+    WaterloggingConfig, RISK_CRITICAL_MIN, RISK_HIGH_MIN, RISK_MEDIUM_MIN,
+};
+pub use analytics::forecast::{
+    forecast_soil, forecast_soil_with, ForecastConfig, HorizonSoilStatus, ParameterForecast,
+    SoilForecastReport, ThresholdEta, DEFAULT_HORIZONS_HOURS,
+};
+pub use analytics::sqi::{
+    calculate_sqi, calculate_sqi_with, classify_sqi, SoilQualityIndex, SqiCategory, SqiConfig,
+    SqiSubScores, SqiWeights, SQI_EXCELLENT_MIN, SQI_GOOD_MIN, SQI_MODERATE_MIN,
+};
+pub use analytics::trends::{
+    drying_rate_regression, evaluate_multi_parameter_trends, evaluate_trend, evaluate_trend_with,
+    slope_per_hour, trend_threshold, TrendThresholds,
+};
+pub use decision::{
+    calculate_irrigation, calculate_water_deficit, prescribe, recommend_soil_amendment,
+    AmendmentAction, AmendmentConfig, DecisionConfig, IrrigationConfig, IrrigationRecommendation,
+    Prescription, SoilTexture,
+};
+pub use error::{Result as M4Result, SoilError};
+pub use pipeline::process_soil_pipeline;
 
 use std::sync::Arc;
 

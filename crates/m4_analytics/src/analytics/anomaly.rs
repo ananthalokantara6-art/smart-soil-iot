@@ -24,10 +24,13 @@ pub fn is_physically_valid(moisture: f32, ph: f32, ec: f32) -> bool {
 pub struct WaterloggingConfig {
     pub moisture_threshold_pct: f32,
     pub min_duration: Duration,
+    /// Durasi genangan minimum untuk eskalasi ke `RiskLevel::High`.
+    pub high_severity_duration: Duration,
 }
 
 impl Default for WaterloggingConfig {
-    /// Ambang bawaan genangan lahan gambut: kelembapan >= 85% VWC selama >= 30 menit.
+    /// Ambang bawaan genangan lahan gambut: kelembapan >= 85% VWC selama >= 30 menit
+    /// (`Medium`), dan >= 60 menit (`High`).
     ///
     /// Referensi:
     /// - Sajarwan, Jaya, & Banuwa (2021), *J. Tropical Soils* 26(1), hal. 1 & 8: total pori
@@ -35,35 +38,41 @@ impl Default for WaterloggingConfig {
     ///   menandai kondisi jenuh air.
     /// - Zhang et al. (2025), *Frontiers in Plant Science* (`PMC11866847`, hal. 1): dampak
     ///   genangan bergantung pada durasi defisiensi oksigen (hipoksia); batas `30 menit`
-    ///   ditetapkan tim sebagai peringatan dini sekaligus penyaring lonjakan sesaat.
+    ///   (`Medium`) dan `60 menit` (`High`) ditetapkan tim sebagai peringatan dini sekaligus
+    ///   penyaring lonjakan sesaat.
     fn default() -> Self {
         Self {
             moisture_threshold_pct: 85.0,
             min_duration: Duration::minutes(30),
+            high_severity_duration: Duration::minutes(60),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct AcidShockConfig {
-    /// Penurunan pH minimum antar dua sampel berurutan.
+    /// Perubahan pH minimum antar dua sampel berurutan untuk `RiskLevel::High`.
     pub min_drop: f32,
+    /// Perubahan pH minimum antar dua sampel berurutan untuk eskalasi ke `RiskLevel::Critical`.
+    pub critical_drop: f32,
     /// Jarak waktu maksimum antar dua sampel agar dianggap "mendadak".
     pub max_interval: Duration,
 }
 
 impl Default for AcidShockConfig {
-    /// Ambang bawaan *acid/alkaline shock*: perubahan pH >= 0.8 dalam <= 60 menit.
+    /// Ambang bawaan *acid/alkaline shock*: perubahan pH >= 0.8 (`High`) atau >= 1.6 (`Critical`)
+    /// dalam <= 60 menit.
     ///
     /// Referensi:
     /// - Khaleel & Anderson (2025), *Soil pH & Base Saturation* (Iowa State University
     ///   Pressbooks): karena skala pH bersifat logaritmik dan tanah organik memiliki kapasitas
     ///   penyangga (*buffer capacity*) tinggi, pergeseran mendadak >= 0.8 unit dalam 60 menit
-    ///   tidak wajar secara alami (angka batas 0.8 / 60 menit ditetapkan tim untuk kalibrasi
+    ///   tidak wajar secara alami (batas 0.8 / 1.6 / 60 menit ditetapkan tim untuk kalibrasi
     ///   lapangan).
     fn default() -> Self {
         Self {
             min_drop: 0.8,
+            critical_drop: 1.6,
             max_interval: Duration::minutes(60),
         }
     }
@@ -72,21 +81,26 @@ impl Default for AcidShockConfig {
 #[derive(Debug, Clone)]
 pub struct SalinityConfig {
     pub ec_threshold_ms_cm: f32,
+    /// Batas EC puncak untuk eskalasi ke `RiskLevel::High` (pembatasan salinitas berat).
+    pub severe_ec_threshold_ms_cm: f32,
     pub min_consecutive: usize,
 }
 
 impl Default for SalinityConfig {
-    /// Ambang bawaan stres salinitas: EC > 2.0 mS/cm pada minimal 2 sampel berturut-turut.
+    /// Ambang bawaan stres salinitas: EC > 2.0 mS/cm pada minimal 2 sampel berturut-turut
+    /// (`Medium`), dan puncak >= 3.0 mS/cm (`High`).
     ///
     /// Referensi:
     /// - Ayers & Westcot (1985), *Water Quality for Agriculture*, FAO-29 Rev. 1 (Tabel 1) &
     ///   El-Ramady et al. (2024), *Soil Systems* 8(1):11 (hal. 5): tanaman peka mulai mengalami
-    ///   penurunan hasil sekitar EC `2 dS/m` (`2.0 mS/cm`, kategori *Slightly Saline* `2–4 dS/m`).
+    ///   penurunan hasil sekitar EC `2 dS/m` (`2.0 mS/cm`, kategori *Slightly Saline* `2–4 dS/m`),
+    ///   dan EC `>= 3.0 mS/cm` merupakan pembatasan salinitas berat (*severe restriction*).
     /// - Nogueira et al. (2026), *Sensors* 26(12):3896 (hal. 11): aktivasi alarm setelah `n`
     ///   pembacaan anomali berturut-turut mengurangi alarm palsu (nilai awal `2` ditetapkan tim).
     fn default() -> Self {
         Self {
             ec_threshold_ms_cm: 2.0,
+            severe_ec_threshold_ms_cm: 3.0,
             min_consecutive: 2,
         }
     }
@@ -148,7 +162,7 @@ fn find_runs(series: &Series, pred: impl Fn(f32) -> bool) -> Vec<Run> {
 /// Membentuk objek `Anomaly` genangan dari satu rentetan kelembapan tinggi yang lolos durasi.
 fn waterlogging_anomaly(r: Run, cfg: &WaterloggingConfig) -> Anomaly {
     let dur = r.end - r.start;
-    let severity = if dur >= cfg.min_duration * 2 {
+    let severity = if dur >= cfg.high_severity_duration {
         RiskLevel::High
     } else {
         RiskLevel::Medium
@@ -187,7 +201,7 @@ fn acid_shock_from_pair(pair: &[(DateTime<Utc>, f32)], cfg: &AcidShockConfig) ->
         return None;
     }
 
-    let severity = if drop >= cfg.min_drop * 2.0 {
+    let severity = if drop >= cfg.critical_drop {
         RiskLevel::Critical
     } else {
         RiskLevel::High
@@ -231,7 +245,7 @@ fn alkaline_shock_from_pair(
         return None;
     }
 
-    let severity = if rise >= cfg.min_drop * 2.0 {
+    let severity = if rise >= cfg.critical_drop {
         RiskLevel::Critical
     } else {
         RiskLevel::High
@@ -255,7 +269,7 @@ pub fn detect_alkaline_shock(window: &ReadingWindow, cfg: &AcidShockConfig) -> V
 
 /// Membentuk objek `Anomaly` stres salinitas dari satu rentetan EC tinggi yang lolos jumlah sampel.
 fn salinity_anomaly(r: Run, cfg: &SalinityConfig) -> Anomaly {
-    let severity = if r.peak >= cfg.ec_threshold_ms_cm * 1.5 {
+    let severity = if r.peak >= cfg.severe_ec_threshold_ms_cm {
         RiskLevel::High
     } else {
         RiskLevel::Medium
@@ -273,9 +287,7 @@ fn salinity_anomaly(r: Run, cfg: &SalinityConfig) -> Anomaly {
 
 /// EC di atas ambang toleransi selama minimal `min_consecutive` sampel berturut-turut.
 ///
-/// Penentuan tingkat keparahan (`* 1.5`):
-/// - Pada konfigurasi bawaan (`ec_threshold_ms_cm = 2.0 mS/cm`), pengali `1.5` menghasilkan
-///   batas eskalasi `3.0 mS/cm` untuk `RiskLevel::High`.
+/// Penentuan tingkat keparahan memakai `cfg.severe_ec_threshold_ms_cm` (bawaan `3.0 mS/cm`):
 /// - Referensi: Ayers & Westcot (1985), FAO Irrigation and Drainage Paper No. 29 (Rev. 1),
 ///   Tabel 1 — EC 0.7–3.0 mS/cm diklasifikasikan sebagai pembatasan ringan–sedang (*slight to
 ///   moderate*) dan EC >= 3.0 mS/cm sebagai pembatasan berat (*severe salinity restriction*).
@@ -291,21 +303,33 @@ pub fn detect_salinity_stress(window: &ReadingWindow, cfg: &SalinityConfig) -> V
 /// Deteksi semua anomali pada satu `ReadingWindow` (wadah kumpulan bacaan sensor milik
 /// satu petak pada rentang waktu `from..to`, dipanggil oleh `pipeline::process_soil_pipeline`).
 ///
-/// Hasil dari empat detektor digabung lalu diurutkan stabil menurut waktu menggunakan
-/// `sort_by_key_pure` (merge sort rekursif murni tanpa `mut` dan tanpa `BTreeMap`,
+/// Hasil dari empat detektor digabung lewat `flatten()` lalu diurutkan stabil menurut waktu
+/// menggunakan `sort_by_key_pure` (merge sort rekursif murni tanpa `mut` dan tanpa `BTreeMap`,
 /// sehingga urutan antar-detektor tetap terjaga bila timestamp identik).
 pub fn detect_anomalies(window: &ReadingWindow) -> Vec<Anomaly> {
     let ph_cfg = AcidShockConfig::default();
-    let combined: Vec<Anomaly> = detect_waterlogging(window, &WaterloggingConfig::default())
-        .into_iter()
-        .chain(detect_acid_shock(window, &ph_cfg))
-        .chain(detect_alkaline_shock(window, &ph_cfg))
-        .chain(detect_salinity_stress(window, &SalinityConfig::default()))
-        .collect();
+    let combined: Vec<Anomaly> = [
+        detect_waterlogging(window, &WaterloggingConfig::default()),
+        detect_acid_shock(window, &ph_cfg),
+        detect_alkaline_shock(window, &ph_cfg),
+        detect_salinity_stress(window, &SalinityConfig::default()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     sort_by_key_pure(&combined, &|a| a.ts)
 }
 
 // ---------- skor risiko ----------
+
+/// Batas skor risiko ternormalisasi untuk kategori `Critical` (`[0.85, 1.0]`).
+/// Pemetaan 4 kelas risiko mengikuti kerangka Krisper (2021, arXiv:2103.05440) dengan
+/// batas kalibrasi operasional M4.
+pub const RISK_CRITICAL_MIN: f32 = 0.85;
+/// Batas skor risiko ternormalisasi untuk kategori `High` (`[0.60, 0.85)`, Krisper, 2021).
+pub const RISK_HIGH_MIN: f32 = 0.60;
+/// Batas skor risiko ternormalisasi untuk kategori `Medium` (`[0.30, 0.60)`, Krisper, 2021).
+pub const RISK_MEDIUM_MIN: f32 = 0.30;
 
 /// Rata-rata parameter pada jendela data, masukan untuk skor risiko.
 /// `mean_ph` dan `mean_ec` bernilai `None` bila parameternya tidak tersedia.
@@ -316,9 +340,17 @@ pub struct RiskInputs {
     pub mean_ec: Option<f32>,
 }
 
-/// Ambang skor risiko pH dan EC untuk lahan gambut (bisa diubah, bukan angka tertanam).
+/// Ambang skor risiko kelembapan, pH, dan EC untuk lahan gambut (bisa diubah, bukan angka tertanam).
 #[derive(Debug, Clone)]
 pub struct RiskConfig {
+    /// Batas atas kelembapan aman (% VWC) tempat risiko genangan mulai naik dari `0.0`.
+    pub moisture_wet_start_pct: f32,
+    /// Rentang kenaikan kelembapan (% VWC) di atas `moisture_wet_start_pct` hingga skor risiko `1.0`.
+    pub moisture_wet_scale_pct: f32,
+    /// Batas bawah kelembapan aman (% VWC) tempat risiko kekeringan mulai naik dari `0.0`.
+    pub moisture_dry_start_pct: f32,
+    /// Rentang penurunan kelembapan (% VWC) di bawah `moisture_dry_start_pct` hingga skor risiko `1.0`.
+    pub moisture_dry_scale_pct: f32,
     /// Batas bawah rentang pH yang wajar.
     pub ph_ideal_min: f32,
     /// Batas atas rentang pH yang wajar.
@@ -335,6 +367,11 @@ impl Default for RiskConfig {
     /// Ambang risiko bawaan untuk baseline lahan gambut tropis.
     ///
     /// Referensi:
+    /// - `moisture_dry_start_pct: 45.0`, `moisture_wet_start_pct: 75.0` (skala `25.0` / `20.0`):
+    ///   pita aman operasional `45–75%` VWC dengan margin di antara batas kering bahaya gambut
+    ///   `32.2–37.4%` VWC (Kartiwa et al., 2026, *Fire* 9(1):24, hal. 13) dan titik jenuh pori
+    ///   gambut `84.67–86.98%` (Sajarwan et al., 2021, *J. Tropical Soils*, hal. 1), untuk
+    ///   menghindari sifat mengering tak balik gambut (Agus & Subiksa, 2008, hal. 12).
     /// - `ph_ideal_min: 3.5`, `ph_ideal_max: 5.5`: Agus & Subiksa (2008), *Lahan Gambut*
     ///   (Balittanah & ICRAF, hal. 15 & 18) — pH alami gambut Indonesia `3–5` dan pengapuran
     ///   cukup sampai `pH 5`; rentang operasional `3.5–5.5` mencegah pengapuran berlebih.
@@ -345,6 +382,10 @@ impl Default for RiskConfig {
     ///   FAO-29 Tabel 1 (`> 3.0 dS/m` pembatasan salinitas berat, skor risiko `1.0`).
     fn default() -> Self {
         Self {
+            moisture_wet_start_pct: 75.0,
+            moisture_wet_scale_pct: 20.0,
+            moisture_dry_start_pct: 45.0,
+            moisture_dry_scale_pct: 25.0,
             ph_ideal_min: 3.5,
             ph_ideal_max: 5.5,
             ph_scale: 1.0,
@@ -358,17 +399,17 @@ impl Default for RiskConfig {
 ///
 /// Referensi & kalibrasi:
 /// - Pengelompokan skor risiko numerik `[0.0, 1.0]` ke 4 tingkat keparahan (*Low*, *Medium*,
-///   *High*, *Critical*; Krisper, 2021, arXiv:2103.05440) dengan batas kalibrasi operasional M4:
-///   - `>= 0.85` -> `Critical` (mendekati/melewati batas kritis penuh)
-///   - `>= 0.60` -> `High` (deviasi signifikan, perlu tindakan segera)
-///   - `>= 0.30` -> `Medium` (deviasi awal, perlu pemantauan)
-///   - `< 0.30`  -> `Low` (kondisi relatif aman)
+///   *High*, *Critical*; Krisper, 2021, arXiv:2103.05440) dengan konstanta ambang kalibrasi M4:
+///   - `>= RISK_CRITICAL_MIN (0.85)` -> `Critical` (mendekati/melewati batas kritis penuh)
+///   - `>= RISK_HIGH_MIN (0.60)`     -> `High` (deviasi signifikan, perlu tindakan segera)
+///   - `>= RISK_MEDIUM_MIN (0.30)`   -> `Medium` (deviasi awal, perlu pemantauan)
+///   - `< RISK_MEDIUM_MIN`           -> `Low` (kondisi relatif aman)
 fn risk_level(score: f32) -> RiskLevel {
-    if score >= 0.85 {
+    if score >= RISK_CRITICAL_MIN {
         RiskLevel::Critical
-    } else if score >= 0.6 {
+    } else if score >= RISK_HIGH_MIN {
         RiskLevel::High
-    } else if score >= 0.3 {
+    } else if score >= RISK_MEDIUM_MIN {
         RiskLevel::Medium
     } else {
         RiskLevel::Low
@@ -391,12 +432,9 @@ fn make_score(kind: RiskKind, raw: f32, confidence: Confidence) -> RiskScore {
 /// Referensi rumus normalisasi kelembapan:
 /// - Bentuk fungsi skor linear 0–1 diadaptasi dari Comakli & Turgut (2021), *Soil & Water
 ///   Research* 16(4), hal. 5 & 7 (Tabel 6), dengan arah dibalik (`1.0` = risiko tertinggi).
-/// - Rentang aman operasional `45%–75%` VWC ditetapkan tim dengan margin aman di antara batas
-///   kering bahaya gambut `32.2–37.4%` VWC (Kartiwa et al., 2026, *Fire* 9(1):24, hal. 13) dan
-///   titik jenuh pori gambut `84.67–86.98%` (Sajarwan et al., 2021, *J. Tropical Soils*, hal. 1),
-///   serta untuk menghindari sifat mengering tak balik gambut (Agus & Subiksa, 2008, hal. 12).
-/// - `wet = (mean_moisture - 75.0) / 20.0`: meningkat linear dari `0.0` (75%) hingga `1.0` (95%).
-/// - `dry = -(mean_moisture - 45.0) / 25.0`: meningkat linear dari `0.0` (45%) hingga `1.0` (20%).
+/// - Seluruh ambang kelembapan, pH, dan EC diambil dari `cfg: &RiskConfig` (bukan angka tertanam):
+///   - `wet = (mean_moisture - moisture_wet_start_pct) / moisture_wet_scale_pct`
+///   - `dry = (moisture_dry_start_pct - mean_moisture) / moisture_dry_scale_pct`
 ///
 /// Catatan gaya fungsional (`.chain([ph_risk, ec_risk].into_iter().flatten())`):
 /// Di Rust, `Option<T>` mengimplementasikan `IntoIterator` (0 elemen jika `None`, 1 elemen
@@ -407,8 +445,8 @@ pub fn evaluate_risks_with(
     confidence: Confidence,
     cfg: &RiskConfig,
 ) -> Vec<RiskScore> {
-    let wet = (inputs.mean_moisture - 75.0) / 20.0;
-    let dry = -(inputs.mean_moisture - 45.0) / 25.0;
+    let wet = (inputs.mean_moisture - cfg.moisture_wet_start_pct) / cfg.moisture_wet_scale_pct;
+    let dry = (cfg.moisture_dry_start_pct - inputs.mean_moisture) / cfg.moisture_dry_scale_pct;
     let ph_risk = inputs.mean_ph.map(|ph| {
         let deviation = (cfg.ph_ideal_min - ph).max(ph - cfg.ph_ideal_max).max(0.0);
         make_score(RiskKind::PhShift, deviation / cfg.ph_scale, confidence)

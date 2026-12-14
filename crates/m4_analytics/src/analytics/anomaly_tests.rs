@@ -104,3 +104,17 @@ fn single_ec_spike_is_not_salinity_stress() {
     let w = window(&[(60.0, 4.0, 0.5), (60.0, 4.0, 3.0), (60.0, 4.0, 0.5)]);
     assert!(detect_salinity_stress(&w, &SalinityConfig::default()).is_empty());
 }
+
+#[test]
+fn custom_severe_salinity_threshold_controls_severity() {
+    let w = window(&[(60.0, 4.0, 0.5), (60.0, 4.0, 2.6), (60.0, 4.0, 2.8)]);
+    let default_found = detect_salinity_stress(&w, &SalinityConfig::default());
+    assert_eq!(default_found[0].severity, RiskLevel::Medium);
+
+    let stricter = SalinityConfig {
+        severe_ec_threshold_ms_cm: 2.5,
+        ..SalinityConfig::default()
+    };
+    let strict_found = detect_salinity_stress(&w, &stricter);
+    assert_eq!(strict_found[0].severity, RiskLevel::High);
+}

@@ -220,3 +220,24 @@ fn evaluate_multi_parameter_trends_computes_moisture_ph_and_ec_together() {
         0.0
     ));
 }
+
+#[test]
+fn evaluate_trend_with_respects_custom_thresholds() {
+    let start = t0();
+    let conf = Confidence::new(1.0);
+    let points = [
+        (start, 50.0),
+        (start + Duration::hours(1), 50.3),
+        (start + Duration::hours(2), 50.6),
+    ];
+
+    let default_trend = evaluate_trend(Parameter::Moisture, &points, conf).unwrap();
+    assert_eq!(default_trend.direction, TrendDirection::Stable);
+
+    let sensitive = TrendThresholds {
+        moisture_pct_per_hour: 0.2,
+        ..TrendThresholds::default()
+    };
+    let custom_trend = evaluate_trend_with(Parameter::Moisture, &points, conf, &sensitive).unwrap();
+    assert_eq!(custom_trend.direction, TrendDirection::Rising);
+}

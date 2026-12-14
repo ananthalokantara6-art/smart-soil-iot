@@ -170,21 +170,35 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     let sqi_inputs = build_sqi_inputs(current_moisture, current_ph, current_ec);
     let forecast_inputs = build_forecast_inputs(window);
 
-    let inputs: Vec<String> = [
+    let base_inputs = vec![
         format!("samples={}", moisture.len()),
         format!("aggregation=sma_{SMA_WINDOW}"),
         format!("risk_basis=latest_sma_{SMA_WINDOW}"),
         format!("current_moisture_pct={current_moisture:.2}"),
+    ];
+    let current_chem_inputs: Vec<String> = [
+        current_ph.map(|v| format!("current_ph={v:.2}")),
+        current_ec.map(|v| format!("current_ec_ms_cm={v:.2}")),
     ]
     .into_iter()
-    .chain(current_ph.map(|v| format!("current_ph={v:.2}")))
-    .chain(current_ec.map(|v| format!("current_ec_ms_cm={v:.2}")))
-    .chain(per_param.iter().filter_map(|item| {
-        item.mean
-            .map(|avg| format!("{}={avg:.2}", param_label(item.param)))
-    }))
-    .chain(sqi_inputs)
-    .chain(forecast_inputs)
+    .flatten()
+    .collect();
+    let mean_inputs: Vec<String> = per_param
+        .iter()
+        .filter_map(|item| {
+            item.mean
+                .map(|avg| format!("{}={avg:.2}", param_label(item.param)))
+        })
+        .collect();
+    let inputs: Vec<String> = [
+        base_inputs,
+        current_chem_inputs,
+        mean_inputs,
+        sqi_inputs,
+        forecast_inputs,
+    ]
+    .into_iter()
+    .flatten()
     .collect();
 
     let trends: Vec<Trend> = per_param

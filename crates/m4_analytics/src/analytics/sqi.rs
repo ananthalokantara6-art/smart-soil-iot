@@ -117,6 +117,14 @@ impl Default for SqiConfig {
 }
 
 const WEIGHT_SUM_EPSILON: f64 = 1e-6;
+/// Skala maksimum sub-skor dan skor komposit SQI (0–100).
+const SQI_MAX_SCORE: f64 = 100.0;
+/// Batas bawah skor SQI untuk kategori `Excellent` (Negrete-Rodríguez et al., 2024, Tabel 2).
+pub const SQI_EXCELLENT_MIN: f64 = 80.0;
+/// Batas bawah skor SQI untuk kategori `Good` (Negrete-Rodríguez et al., 2024, Tabel 2).
+pub const SQI_GOOD_MIN: f64 = 60.0;
+/// Batas bawah skor SQI untuk kategori `Moderate` (Negrete-Rodríguez et al., 2024, Tabel 2).
+pub const SQI_MODERATE_MIN: f64 = 40.0;
 
 /// Validasi rentang fisik parameter tanah (kelembapan 0–100%, pH 0–14, EC >= 0).
 fn validate_inputs(moisture_pct: f64, ph: f64, ec_ms_cm: f64) -> Result<()> {
@@ -200,7 +208,7 @@ pub fn calculate_moisture_subscore(moisture_pct: f64, cfg: &SqiConfig) -> f64 {
     let deviation = (cfg.moisture_ideal_min - moisture_pct)
         .max(moisture_pct - cfg.moisture_ideal_max)
         .max(0.0);
-    ((1.0 - deviation / cfg.moisture_tolerance) * 100.0).clamp(0.0, 100.0)
+    ((1.0 - deviation / cfg.moisture_tolerance) * SQI_MAX_SCORE).clamp(0.0, SQI_MAX_SCORE)
 }
 
 /// Menghitung sub-skor pH tanah (0.0–100.0) berdasarkan deviasi dari rentang ideal.
@@ -210,7 +218,7 @@ pub fn calculate_moisture_subscore(moisture_pct: f64, cfg: &SqiConfig) -> f64 {
 /// dan menurun linear hingga `0.0` ketika deviasi mencapai `ph_tolerance`.
 pub fn calculate_ph_subscore(ph: f64, cfg: &SqiConfig) -> f64 {
     let deviation = (cfg.ph_ideal_min - ph).max(ph - cfg.ph_ideal_max).max(0.0);
-    ((1.0 - deviation / cfg.ph_tolerance) * 100.0).clamp(0.0, 100.0)
+    ((1.0 - deviation / cfg.ph_tolerance) * SQI_MAX_SCORE).clamp(0.0, SQI_MAX_SCORE)
 }
 
 /// Menghitung sub-skor salinitas/EC tanah (0.0–100.0) berdasarkan kelebihan di atas batas ideal.
@@ -220,7 +228,7 @@ pub fn calculate_ph_subscore(ph: f64, cfg: &SqiConfig) -> f64 {
 /// linear hingga `0.0` saat kelebihan salinitas mencapai `ec_tolerance`.
 pub fn calculate_ec_subscore(ec_ms_cm: f64, cfg: &SqiConfig) -> f64 {
     let excess = (ec_ms_cm - cfg.ec_ideal_max).max(0.0);
-    ((1.0 - excess / cfg.ec_tolerance) * 100.0).clamp(0.0, 100.0)
+    ((1.0 - excess / cfg.ec_tolerance) * SQI_MAX_SCORE).clamp(0.0, SQI_MAX_SCORE)
 }
 
 /// Mengklasifikasikan skor SQI (0–100) ke dalam kategori mutu tanah.
@@ -229,15 +237,15 @@ pub fn calculate_ec_subscore(ec_ms_cm: f64, cfg: &SqiConfig) -> f64 {
 /// - Mengacu pada klasifikasi standar indeks kualitas tanah 0–1 (diskalakan ke 0–100) pada
 ///   Negrete-Rodríguez et al. (2024), *Agronomy* 14(12):2793, hal. 5, Tabel 2 (`Very High:
 ///   0.80–1.00`, `High: 0.60–0.79`, `Moderate: 0.40–0.59`, `Low/Very Low: < 0.40`):
-///   - `80.0..=100.0` => [`SqiCategory::Excellent`] (sangat baik / optimal)
-///   - `60.0..80.0`   => [`SqiCategory::Good`] (baik, minor deviasi)
-///   - `40.0..60.0`   => [`SqiCategory::Moderate`] (sedang, perlu koreksi)
-///   - `< 40.0`       => [`SqiCategory::Critical`] (kritis, perlu intervensi segera)
+///   - `>= SQI_EXCELLENT_MIN (80.0)` => [`SqiCategory::Excellent`] (sangat baik / optimal)
+///   - `>= SQI_GOOD_MIN (60.0)`      => [`SqiCategory::Good`] (baik, minor deviasi)
+///   - `>= SQI_MODERATE_MIN (40.0)`  => [`SqiCategory::Moderate`] (sedang, perlu koreksi)
+///   - `< SQI_MODERATE_MIN`          => [`SqiCategory::Critical`] (kritis, perlu intervensi segera)
 pub fn classify_sqi(score: f64) -> SqiCategory {
     match score {
-        s if s >= 80.0 => SqiCategory::Excellent,
-        s if s >= 60.0 => SqiCategory::Good,
-        s if s >= 40.0 => SqiCategory::Moderate,
+        s if s >= SQI_EXCELLENT_MIN => SqiCategory::Excellent,
+        s if s >= SQI_GOOD_MIN => SqiCategory::Good,
+        s if s >= SQI_MODERATE_MIN => SqiCategory::Moderate,
         _ => SqiCategory::Critical,
     }
 }
@@ -271,7 +279,7 @@ pub fn calculate_sqi_with(
     let score = weighted_components
         .iter()
         .fold(0.0, |acc, (weight, sub)| acc + weight * sub)
-        .clamp(0.0, 100.0);
+        .clamp(0.0, SQI_MAX_SCORE);
 
     Ok(SoilQualityIndex {
         score,

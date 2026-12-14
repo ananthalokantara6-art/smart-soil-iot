@@ -82,6 +82,23 @@ fn custom_config_changes_ph_band() {
 }
 
 #[test]
+fn custom_config_changes_moisture_risk_thresholds() {
+    let cfg = RiskConfig {
+        moisture_wet_start_pct: 60.0,
+        moisture_wet_scale_pct: 10.0,
+        moisture_dry_start_pct: 30.0,
+        moisture_dry_scale_pct: 15.0,
+        ..RiskConfig::default()
+    };
+    let risks = evaluate_risks_with(&inputs(70.0, None, None), Confidence::new(1.0), &cfg);
+    assert_eq!(
+        level_of(&risks, RiskKind::Waterlogging),
+        RiskLevel::Critical
+    );
+    assert_eq!(level_of(&risks, RiskKind::Dryness), RiskLevel::Low);
+}
+
+#[test]
 fn extreme_values_keep_scores_finite_and_in_range() {
     for i in [
         inputs(100.0, Some(0.0), Some(1000.0)),

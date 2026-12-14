@@ -11,6 +11,17 @@
 
 use crate::error::{Result, SoilError};
 
+/// Konversi kedalaman zona perakaran dari sentimeter ke milimeter (`1 cm = 10 mm`).
+const CM_TO_MM: f32 = 10.0;
+/// Konversi persentase VWC (`0..=100%`) ke fraksi volumetrik (`0.0..=1.0`).
+const PCT_TO_FRACTION: f32 = 100.0;
+/// Jumlah menit dalam satu jam untuk konversi durasi penyiraman dari jam ke menit.
+const MINUTES_PER_HOUR: f32 = 60.0;
+/// Toleransi floating-point kecil (menit) agar hasil bulat seperti `192.0000x` tidak naik ke `193`.
+const CEIL_EPSILON_MINUTES: f32 = 1e-3;
+/// Durasi penyiraman minimum (menit) sesuai resolusi timer pompa/katup irigasi.
+const MIN_IRRIGATION_MINUTES: f32 = 1.0;
+
 /// Parameter irigasi. Semua nilai bisa diganti per petak/komoditas (bukan angka tertanam).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrrigationConfig {
@@ -66,7 +77,7 @@ pub fn calculate_water_deficit(
 ) -> f32 {
     let deficit_pct = (target_moisture_pct - current_moisture_pct).max(0.0);
     // urutan perkalian dijaga agar hasil bulat (mis. 32 × 250 / 100 = 80) tetap presisi di f32
-    deficit_pct * (root_depth_cm * 10.0) / 100.0
+    deficit_pct * (root_depth_cm * CM_TO_MM) / PCT_TO_FRACTION
 }
 
 /// Validasi batas fisik sensor dan asumsi konfigurasi irigasi.
@@ -137,8 +148,10 @@ pub fn calculate_irrigation(
 
     // volume × 60 / debit dihitung dulu baru dibulatkan; toleransi kecil menahan
     // noise floating-point agar 192.0000x tidak menjadi 193 menit.
-    let minutes = volume * 60.0 / cfg.emitter_flow_lph_per_m2;
-    let duration = (minutes - 1e-3).ceil().max(1.0) as u32;
+    let minutes = volume * MINUTES_PER_HOUR / cfg.emitter_flow_lph_per_m2;
+    let duration = (minutes - CEIL_EPSILON_MINUTES)
+        .ceil()
+        .max(MIN_IRRIGATION_MINUTES) as u32;
 
     Ok(Some(IrrigationRecommendation {
         water_volume_liters_per_m2: volume,

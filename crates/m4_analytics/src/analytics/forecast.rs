@@ -28,6 +28,17 @@ const FORECAST_PARAMETERS: [Parameter; 5] = [
 
 /// Kemiringan minimum per jam untuk menghitung estimasi waktu menuju ambang (ETA).
 const MIN_ETA_SLOPE: f32 = 1e-4;
+/// Jumlah milidetik dalam satu jam untuk konversi selisih waktu jendela prakiraan.
+const MS_PER_HOUR: f64 = 3_600_000.0;
+/// Batas fisik persentase kadar air & NPK (`0..=100%`).
+const PCT_MIN: f32 = 0.0;
+const PCT_MAX: f32 = 100.0;
+/// Batas fisik skala pH tanah standar (`0..=14`).
+const PH_MIN: f32 = 0.0;
+const PH_MAX: f32 = 14.0;
+/// Rentang operasional fisik suhu tanah pertanian (`-10..=70 °C`, sensor DS18B20).
+const TEMP_MIN_C: f32 = -10.0;
+const TEMP_MAX_C: f32 = 70.0;
 
 /// Konfigurasi prakiraan kondisi tanah multi-horizon.
 #[derive(Debug, Clone)]
@@ -146,10 +157,10 @@ pub fn clamp_physical(param: Parameter, value: f32) -> f32 {
         return 0.0;
     }
     match param {
-        Parameter::Moisture | Parameter::Npk => value.clamp(0.0, 100.0),
-        Parameter::Ph => value.clamp(0.0, 14.0),
+        Parameter::Moisture | Parameter::Npk => value.clamp(PCT_MIN, PCT_MAX),
+        Parameter::Ph => value.clamp(PH_MIN, PH_MAX),
         Parameter::Ec => value.max(0.0),
-        Parameter::Temperature => value.clamp(-10.0, 70.0),
+        Parameter::Temperature => value.clamp(TEMP_MIN_C, TEMP_MAX_C),
     }
 }
 
@@ -278,7 +289,7 @@ fn recent_slice(series: &[(DateTime<Utc>, f32)], lookback_hours: f32) -> &[(Date
         return series;
     };
     let cutoff = latest_ts
-        - Duration::milliseconds((f64::from(lookback_hours) * 3_600_000.0).round() as i64);
+        - Duration::milliseconds((f64::from(lookback_hours) * MS_PER_HOUR).round() as i64);
     let start_idx = series.partition_point(|(ts, _)| *ts < cutoff);
     let candidate = &series[start_idx..];
     if trends::slope_per_hour(candidate).is_some() {
@@ -294,7 +305,7 @@ fn residual_std_dev(points: &[(DateTime<Utc>, f32)], slope_per_hour: f32) -> f32
     };
     let elapsed_hours: Vec<f64> = points
         .iter()
-        .map(|(ts, _)| ts.signed_duration_since(start).num_milliseconds() as f64 / 3_600_000.0)
+        .map(|(ts, _)| ts.signed_duration_since(start).num_milliseconds() as f64 / MS_PER_HOUR)
         .collect();
     let values: Vec<f64> = points.iter().map(|(_, v)| f64::from(*v)).collect();
 
@@ -396,7 +407,7 @@ fn compute_moisture_etas(
         None
     };
 
-    wet_eta.into_iter().chain(dry_eta).collect()
+    [wet_eta, dry_eta].into_iter().flatten().collect()
 }
 
 /// Mengambil nilai prediksi satu parameter dari daftar prakiraan pada horizon tertentu.
