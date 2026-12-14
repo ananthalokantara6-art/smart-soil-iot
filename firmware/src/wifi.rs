@@ -31,7 +31,8 @@ use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Add
 
 use crate::config::{HTTP_POST_TIMEOUT_MS, WIFI_CONNECT_TIMEOUT_MS};
 use crate::http::{
-    HttpPostRequest, HttpTarget, is_http_success, parse_http_status, parse_ipv4, parse_port,
+    HttpPostRequest, HttpTarget, has_http_headers_end, is_http_success, parse_http_date_unix_secs,
+    parse_http_status, parse_ipv4, parse_port,
 };
 use crate::protocol::{Snapshot, emit_wifi_status};
 use crate::sensors::delay_ms;
@@ -48,6 +49,15 @@ const EPHEMERAL_PORT_BASE: u16 = 49_152;
 
 /// Rentang rotasi port lokal per siklus untuk menghindari tabrakan `TIME_WAIT` antar-request.
 const EPHEMERAL_PORT_SPAN: u16 = 10_000;
+
+/// Hasil transaksi HTTP POST sukses beserta stempel waktu `Date` opsional dari server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpPostResponse {
+    /// Kode status HTTP `2xx` yang diterima dari server Gateway Modul 2.
+    pub status_code: u16,
+    /// Detik Unix UTC dari header HTTP `Date` server (RFC 9110) bila tersedia.
+    pub server_unix_secs: Option<u64>,
+}
 
 /// Kesalahan terstruktur pada koneksi Wi-Fi atau transaksi HTTP POST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,8 +367,9 @@ impl<'d> WifiHttpClient<'d> {
 
     /// Mengirimkan satu `Snapshot` sebagai permintaan **HTTP/1.1 POST** JSON ke Gateway Modul 2.
     ///
-    /// Mengembalikan `Ok(status_code)` bila server menjawab `2xx` (RFC 9110), atau `Err(HttpSendError)`
-    /// bila Wi-Fi terputus, belum mendapat IP DHCP, timeout, atau server mengembalikan error.
+    /// Mengembalikan `Ok(HttpPostResponse)` bila server menjawab `2xx` (RFC 9110) beserta
+    /// stempel waktu UTC dari header `Date` bila tersedia, atau `Err(HttpSendError)` bila
+    /// Wi-Fi terputus, belum mendapat IP DHCP, timeout, atau server mengembalikan error.
     pub fn post_snapshot(
         &mut self,
         host: &str,
@@ -366,7 +377,7 @@ impl<'d> WifiHttpClient<'d> {
         path: &str,
         device_id: &str,
         snap: &Snapshot,
-    ) -> Result<u16, HttpSendError> {
+    ) -> Result<HttpPostResponse, HttpSendError> {
         let octets = parse_ipv4(host).ok_or(HttpSendError::InvalidTarget)?;
         let port = parse_port(port_str).ok_or(HttpSendError::InvalidTarget)?;
 
@@ -426,10 +437,16 @@ impl<'d> WifiHttpClient<'d> {
                 && let Ok(read) = socket.recv_slice(&mut resp_buf[resp_len..])
             {
                 resp_len += read;
-                if let Some(code) = parse_http_status(&resp_buf[..resp_len]) {
+                let headers_complete =
+                    has_http_headers_end(&resp_buf[..resp_len]) || resp_len >= resp_buf.len();
+                if headers_complete && let Some(code) = parse_http_status(&resp_buf[..resp_len]) {
+                    let server_unix_secs = parse_http_date_unix_secs(&resp_buf[..resp_len]);
                     socket.close();
                     break if is_http_success(code) {
-                        Ok(code)
+                        Ok(HttpPostResponse {
+                            status_code: code,
+                            server_unix_secs,
+                        })
                     } else {
                         Err(HttpSendError::HttpStatus(Some(code)))
                     };
@@ -438,8 +455,12 @@ impl<'d> WifiHttpClient<'d> {
 
             if sent_offset >= bytes.len() && !socket.may_recv() {
                 let status = parse_http_status(&resp_buf[..resp_len]);
+                let server_unix_secs = parse_http_date_unix_secs(&resp_buf[..resp_len]);
                 break match status {
-                    Some(code) if is_http_success(code) => Ok(code),
+                    Some(code) if is_http_success(code) => Ok(HttpPostResponse {
+                        status_code: code,
+                        server_unix_secs,
+                    }),
                     other => Err(HttpSendError::HttpStatus(other)),
                 };
             }

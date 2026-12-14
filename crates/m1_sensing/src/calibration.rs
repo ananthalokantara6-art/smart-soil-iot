@@ -237,39 +237,34 @@ pub struct RecalibrationConfig {
 }
 
 impl Default for RecalibrationConfig {
-    /// Mengembalikan ambang toleransi *drift* bawaan berdasarkan akurasi datasheet dan margin
-    /// lapangan masing-masing sensor agar fluktuasi *noise* normal tidak memicu rekalibrasi palsu:
+    /// Mengembalikan ambang toleransi *drift* bawaan agar fluktuasi *noise* normal tidak
+    /// memicu rekalibrasi palsu (seluruh field bersifat konfigurabel sesuai kondisi lapangan):
     ///
-    /// - `moisture_drift_tolerance = 5.0` (%): batas atas ketidakpastian kalibrasi lapangan
-    ///   sensor kapasitif tanah *low-cost* (`DFRobot SEN0308`, galat tipikal ±3–5% VWC;
-    ///   Referensi: Placidi et al., 2020, *Sensors* 20(12), 3585).
-    /// - `temperature_drift_tolerance = 1.0` (°C): margin *deadband* `2×` akurasi resmi
-    ///   **Datasheet DS18B20** (Maxim Integrated / Analog Devices: ±0.5 °C pada -10..+85 °C
-    ///   -> `2 × 0.5 °C = 1.0 °C`).
-    /// - `npk_drift_tolerance = 5.0` (%): batas histeresis rekayasa `5% Full Scale` dari rentang
-    ///   `0..100%` indeks NPK komposit (sensor serial 3-kabel tidak memiliki spesifikasi akurasi
-    ///   absolut mg/kg; 5% jauh lebih sempit dibanding lebar satu zona kategori `33.33%`).
-    /// - `ph_drift_tolerance = 0.3` (pH): margin stabilitas lapangan probe pH tanah analog + DMS
-    ///   (±0.2–0.3 unit pH, lebih longgar dari elektroda kaca laboratorium ±0.05 pH; Referensi:
-    ///   *USDA NRCS Soil Quality Test Kit Guide*) sebelum rekalibrasi buffer pH 4.0/7.0 diperlukan.
-    /// - `ec_drift_tolerance = 0.2` (mS/cm): diturunkan langsung dari **Datasheet DFRobot Gravity
-    ///   TDS/EC SEN0244** (akurasi ±10% *Full Scale* pada 0–1000 ppm ≈ 0–2.0 mS/cm @ 25 °C
-    ///   -> `10% × 2.0 mS/cm = 0.2 mS/cm`).
-    /// - `smoothing_factor = 1.0`: koreksi *full step* (100% *drift*) karena rekalibrasi hanya
-    ///   dipicu memakai standar referensi terverifikasi dan sampel yang sudah difilter median.
+    /// - `moisture_drift_tolerance = 5.0` (%): default praktis `5%` dari skala `0..100%`
+    ///   (spesifikasi `SEN0308` tidak mencantumkan akurasi `%` absolut).
+    /// - `temperature_drift_tolerance = 1.0` (°C): `2×` margin akurasi bawaan sensor
+    ///   `DS18B20` (±0.5 °C pada -10..+85 °C).
+    /// - `npk_drift_tolerance = 5.0` (%): default praktis `5%` dari skala penuh `0..100%`
+    ///   (jauh lebih sempit dibanding lebar satu zona kategori `33.33%`).
+    /// - `ph_drift_tolerance = 0.3` (pH): margin kestabilan lapangan probe pH tanah analog + DMS
+    ///   (fluktuasi wajar ±0.2 pH diabaikan; >0.3 terhadap buffer pH 4/7 baru dikoreksi).
+    /// - `ec_drift_tolerance = 0.2` (mS/cm): `10%` dari rentang penuh `SEN0244`
+    ///   (`0–1000 ppm ≈ 0–2.0 mS/cm` @ 25 °C -> `10% × 2.0 = 0.2 mS/cm`).
+    /// - `smoothing_factor = 1.0`: menerapkan `100%` koreksi offset sekaligus saat referensi
+    ///   standar terverifikasi dan sampel sudah difilter median.
     fn default() -> Self {
         Self {
-            // Galat tipikal sensor kapasitif low-cost di tanah organik (±3–5% VWC).
+            // Default praktis 5% dari skala 0..100% (SEN0308 tanpa spesifikasi akurasi % pabrik).
             moisture_drift_tolerance: 5.0,
-            // 2× akurasi resmi Datasheet DS18B20 (±0.5 °C) agar noise wajar tidak memicu koreksi.
+            // 2× akurasi bawaan DS18B20 (±0.5 °C) agar galat wajar pabrik tidak memicu koreksi.
             temperature_drift_tolerance: 1.0,
-            // Histeresis rekayasa 5% skala penuh (0..100%), jauh di bawah lebar zona 33.33%.
+            // Default praktis 5% dari skala penuh 0..100%, jauh di bawah lebar zona 33.33%.
             npk_drift_tolerance: 5.0,
-            // Toleransi drift lapangan probe pH analog + DMS (±0.2–0.3 pH) sebelum rekalibrasi buffer.
+            // Margin lapangan probe pH analog + DMS (±0.2 wajar; >0.3 terhadap buffer baru dikoreksi).
             ph_drift_tolerance: 0.3,
-            // 10% Full Scale Datasheet DFRobot SEN0244 (0–2.0 mS/cm @ 25 °C -> 0.2 mS/cm).
+            // Akurasi ±10% skala penuh SEN0244 (0–2.0 mS/cm @ 25 °C -> 0.2 mS/cm).
             ec_drift_tolerance: 0.2,
-            // Terapkan 100% koreksi offset karena acuan referensi sudah terverifikasi & difilter median.
+            // Koreksi 100% selisih drift sekaligus karena acuan referensi sudah terverifikasi.
             smoothing_factor: 1.0,
         }
     }

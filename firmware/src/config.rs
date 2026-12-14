@@ -143,6 +143,33 @@ pub const DEVICE_ID: &str = match option_env!("DEVICE_ID") {
     None => "esp32-gambut-01",
 };
 
+// --- 7. Koordinat Statis Lokasi Pemasangan Node (WGS84) & Sinkronisasi Timestamp ---
+// Cara konfigurasi koordinat:
+//   Edit `firmware/.cargo/esp-config.toml` di bawah bagian `[env]`:
+//     NODE_LAT = "-2.2083"    # Garis lintang (derajat desimal WGS84, mis. dari Google Maps)
+//     NODE_LON = "113.9167"   # Garis bujur (derajat desimal WGS84, mis. dari Google Maps)
+//   Kosongkan (`""`) jika lokasi belum diset (JSON akan mengirim `"source":"unconfigured"`).
+//   Catatan: Timestamp UTC (`unix_ms`, `iso_utc`) tidak perlu dikonfigurasi manual karena
+//   diselaraskan otomatis dari header HTTP `Date` respons server Gateway Modul 2.
+
+/// Garis lintang (*latitude*, derajat desimal WGS84, `-90.0..=90.0`) lokasi pemasangan
+/// stasioner node sensor yang dikonfigurasi pada `firmware/.cargo/esp-config.toml`.
+///
+/// Jika dikosongkan (`""`), payload JSON menandai lokasi sebagai `"unconfigured"`.
+pub const NODE_LAT_STR: &str = match option_env!("NODE_LAT") {
+    Some(val) => val,
+    None => "",
+};
+
+/// Garis bujur (*longitude*, derajat desimal WGS84, `-180.0..=180.0`) lokasi pemasangan
+/// stasioner node sensor yang dikonfigurasi pada `firmware/.cargo/esp-config.toml`.
+///
+/// Jika dikosongkan (`""`), payload JSON menandai lokasi sebagai `"unconfigured"`.
+pub const NODE_LON_STR: &str = match option_env!("NODE_LON") {
+    Some(val) => val,
+    None => "",
+};
+
 /// Batas waktu koneksi awal Wi-Fi & perolehan DHCP saat booting (`8 detik`).
 pub const WIFI_CONNECT_TIMEOUT_MS: u64 = 8_000;
 

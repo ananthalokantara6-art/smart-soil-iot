@@ -79,6 +79,152 @@ pub fn parse_http_status(response: &[u8]) -> Option<u16> {
     status_token.parse::<u16>().ok()
 }
 
+/// Mengembalikan `true` apabila buffer respons HTTP sudah memuat pemisah akhir header
+/// (`\r\n\r\n`) sesuai struktur pesan **RFC 9112 Section 2.1**.
+pub fn has_http_headers_end(response: &[u8]) -> bool {
+    response.windows(4).any(|w| w == b"\r\n\r\n")
+}
+
+/// Mengonversi singkatan nama bulan bahasa Inggris 3-huruf (RFC 9110 Section 5.6.7) menjadi
+/// nomor bulan `1..=12` secara murni.
+fn parse_http_month(abbr: &str) -> Option<u32> {
+    match abbr {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+/// Menghitung jumlah hari sejak Unix epoch (`1970-01-01`) dari tanggal kalender Gregorian
+/// `(year, month, day)` secara murni menggunakan algoritma Howard Hinnant (*days_from_civil*).
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    (days >= 0).then_some(days)
+}
+
+/// Mem-parsing string `IMF-fixdate` (`"Mon, 14 Dec 2026 08:19:00 GMT"`) sesuai **RFC 9110
+/// Section 5.6.7** menjadi stempel waktu Unix UTC dalam detik secara murni (0 `mut`).
+fn parse_imf_fixdate(value: &str) -> Option<u64> {
+    let (_weekday, rest) = value.trim().split_once(' ')?;
+    let (day_str, rest) = rest.trim_start().split_once(' ')?;
+    let (month_str, rest) = rest.trim_start().split_once(' ')?;
+    let (year_str, rest) = rest.trim_start().split_once(' ')?;
+    let (time_str, tz) = rest.trim_start().split_once(' ')?;
+    if tz.trim() != "GMT" {
+        return None;
+    }
+
+    let day: u32 = day_str.parse().ok()?;
+    let month = parse_http_month(month_str)?;
+    let year: i64 = year_str.parse().ok()?;
+
+    let (hh, rest) = time_str.split_once(':')?;
+    let (mm, ss) = rest.split_once(':')?;
+    let hour: u32 = hh.parse().ok()?;
+    let minute: u32 = mm.parse().ok()?;
+    let second: u32 = ss.parse().ok()?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day)?;
+    Some(
+        (days as u64) * 86_400
+            + u64::from(hour) * 3_600
+            + u64::from(minute) * 60
+            + u64::from(second),
+    )
+}
+
+/// Mengekstrak header HTTP `Date:` dari respons HTTP/1.1 menjadi detik Unix UTC secara murni
+/// (Referensi: **RFC 9110 Section 6.6.1 & 5.6.7**).
+///
+/// Digunakan oleh node ESP32 untuk menyelaraskan jam UTC dari server Gateway Modul 2 tanpa
+/// memerlukan modul RTC berbaterai maupun akses NTP internet (UDP 123).
+pub fn parse_http_date_unix_secs(response: &[u8]) -> Option<u64> {
+    let text = core::str::from_utf8(response).ok()?;
+    let header_block = text.split("\r\n\r\n").next().unwrap_or(text);
+    header_block.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("date")
+            .then(|| parse_imf_fixdate(value.trim()))
+            .flatten()
+    })
+}
+
+/// Mengonversi stempel waktu Unix UTC (detik) menjadi komponen tanggal-waktu kalender
+/// Gregorian `(year, month, day, hour, minute, second)` secara murni menggunakan
+/// algoritma Howard Hinnant (*civil_from_days*).
+pub fn unix_secs_to_utc_parts(unix_secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hour = (rem / 3_600) as u32;
+    let minute = ((rem % 3_600) / 60) as u32;
+    let second = (rem % 60) as u32;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + i64::from(month <= 2);
+
+    (year, month, day, hour, minute, second)
+}
+
+/// Jangkar sinkronisasi jam UTC imutabel berbasis selisih `uptime_ms` (*Functional Core*).
+///
+/// Menyimpan detik Unix UTC dari header HTTP `Date` server beserta nilai `uptime_ms` saat
+/// sinkronisasi diterima, sehingga waktu UTC siklus berikutnya dapat dihitung secara murni
+/// tanpa modul RTC eksternal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtcClockSync {
+    /// Stempel waktu Unix UTC dalam milidetik saat sinkronisasi terakhir.
+    pub server_unix_ms: u64,
+    /// Nilai `uptime_ms` perangkat saat sinkronisasi terakhir diterima.
+    pub synced_at_uptime_ms: u64,
+}
+
+impl UtcClockSync {
+    /// Membentuk jangkar sinkronisasi jam UTC dari detik Unix server dan `uptime_ms` perangkat.
+    pub const fn from_unix_secs(server_unix_secs: u64, synced_at_uptime_ms: u64) -> Self {
+        Self {
+            server_unix_ms: server_unix_secs.saturating_mul(1_000),
+            synced_at_uptime_ms,
+        }
+    }
+
+    /// Menghitung estimasi waktu Unix UTC (milidetik) saat ini berdasarkan `current_uptime_ms`.
+    pub const fn now_unix_ms(self, current_uptime_ms: u64) -> u64 {
+        self.server_unix_ms
+            .saturating_add(current_uptime_ms.saturating_sub(self.synced_at_uptime_ms))
+    }
+}
+
 /// Mengembalikan `true` apabila kode status HTTP menandakan keberhasilan kelas `2xx`
 /// (`200..=299`, Referensi: **RFC 9110 Section 15.3**, *Successful 2xx*).
 pub fn is_http_success(status_code: u16) -> bool {
