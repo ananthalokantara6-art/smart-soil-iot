@@ -399,6 +399,14 @@ fn compute_moisture_etas(
     wet_eta.into_iter().chain(dry_eta).collect()
 }
 
+/// Mengambil nilai prediksi satu parameter dari daftar prakiraan pada horizon tertentu.
+fn predicted_for(parameters: &[ParameterForecast], target: Parameter) -> Option<f32> {
+    parameters
+        .iter()
+        .find(|p| p.parameter == target)
+        .map(|p| p.predicted_value)
+}
+
 /// Menyusun status prakiraan tanah lengkap (`HorizonSoilStatus`) untuk satu horizon waktu.
 fn build_horizon_status(
     summaries: &[ParameterSummary],
@@ -422,16 +430,9 @@ fn build_horizon_status(
         })
         .collect();
 
-    let predicted_for = |target: Parameter| -> Option<f32> {
-        parameters
-            .iter()
-            .find(|p| p.parameter == target)
-            .map(|p| p.predicted_value)
-    };
-
-    let pred_moisture = predicted_for(Parameter::Moisture);
-    let pred_ph = predicted_for(Parameter::Ph);
-    let pred_ec = predicted_for(Parameter::Ec);
+    let pred_moisture = predicted_for(&parameters, Parameter::Moisture);
+    let pred_ph = predicted_for(&parameters, Parameter::Ph);
+    let pred_ec = predicted_for(&parameters, Parameter::Ec);
     let confidence = decay_confidence(base_confidence, horizon_hours, cfg.half_life_hours);
 
     let predicted_sqi = pred_moisture

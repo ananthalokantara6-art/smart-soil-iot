@@ -3,11 +3,21 @@
 use chrono::{DateTime, Utc};
 use soil_contracts::{Confidence, Parameter, ReadingWindow, Trend, TrendDirection};
 
-/// Menghitung kemiringan regresi linear sederhana (satuan per jam) pada deret `(waktu, nilai)`.
+/// Menghitung kemiringan regresi linear (*Ordinary Least Squares*) dalam satuan per jam.
+///
+/// Mengekspresikan laju perubahan nilai terhadap waktu (mis. laju pengeringan kelembapan
+/// `%/jam`: negatif berarti menurun/mengering, positif berarti meningkat/membasah). Titik
+/// harus diberikan dalam urutan waktu dan tidak diurutkan atau dimutasi oleh fungsi.
+///
+/// Alur perhitungan OLS (Hyndman & Athanasopoulos, 2021, *Forecasting: Principles and
+/// Practice*, 3rd ed.):
+/// 1. Konversi setiap timestamp menjadi selisih jam `x_i` terhadap sampel pertama.
+/// 2. Hitung rata-rata waktu `mean_x` dan rata-rata nilai `mean_y`.
+/// 3. Hitung `slope = Σ((x_i - mean_x)(y_i - mean_y)) / Σ((x_i - mean_x)²)`.
 ///
 /// Mengembalikan `None` jika jumlah titik kurang dari dua, semua timestamp
-/// identik, atau ada nilai non-finite. Input tidak diubah atau diurutkan.
-fn linear_regression_slope(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
+/// identik (`Σ(x_i - mean_x)² == 0`), atau ada nilai non-finite.
+pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
     if points.len() < 2 || points.iter().any(|(_, value)| !value.is_finite()) {
         return None;
     }
@@ -41,25 +51,6 @@ fn linear_regression_slope(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
     slope.is_finite().then_some(slope)
 }
 
-/// Menghitung kemiringan regresi linear kelembapan terhadap waktu (*Ordinary Least Squares*).
-///
-/// Wrapper publik atas `linear_regression_slope` yang mengekspresikan laju pengeringan
-/// tanah dalam persentase kelembapan per jam (`%/jam`). Nilai negatif menunjukkan
-/// pengeringan, sedangkan nilai positif menunjukkan peningkatan kelembapan. Titik harus
-/// diberikan dalam urutan waktu dan tidak diurutkan atau dimutasi oleh fungsi.
-///
-/// Alur perhitungan OLS (Hyndman & Athanasopoulos, 2021, *Forecasting: Principles and
-/// Practice*, 3rd ed.):
-/// 1. Konversi setiap timestamp menjadi selisih jam `x_i` terhadap sampel pertama.
-/// 2. Hitung rata-rata waktu `mean_x` dan rata-rata nilai `mean_y`.
-/// 3. Hitung `slope = Σ((x_i - mean_x)(y_i - mean_y)) / Σ((x_i - mean_x)²)`.
-///
-/// Mengembalikan `None` jika jumlah titik kurang dari dua, semua timestamp
-/// identik (`Σ(x_i - mean_x)² == 0`), atau ada nilai waktu/kelembapan non-finite.
-pub fn drying_rate_regression(points: &[(DateTime<Utc>, f64)]) -> Option<f64> {
-    linear_regression_slope(points)
-}
-
 /// Menghitung kemiringan regresi linear sederhana (satuan per jam) untuk data `f32`.
 ///
 /// Mengembalikan `None` jika jumlah titik kurang dari dua, seluruh timestamp
@@ -70,7 +61,7 @@ pub fn slope_per_hour(points: &[(DateTime<Utc>, f32)]) -> Option<f32> {
     }
     let points_f64: Vec<(DateTime<Utc>, f64)> =
         points.iter().map(|&(ts, y)| (ts, f64::from(y))).collect();
-    let slope = linear_regression_slope(&points_f64)? as f32;
+    let slope = drying_rate_regression(&points_f64)? as f32;
     slope.is_finite().then_some(slope)
 }
 

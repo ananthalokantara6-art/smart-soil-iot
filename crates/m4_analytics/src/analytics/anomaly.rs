@@ -94,12 +94,6 @@ impl Default for SalinityConfig {
 
 // ---------- helper ----------
 
-/// Deret satu parameter dari `ReadingWindow`: hanya data usable, nilai finite, dan terurut waktu
-/// secara murni fungsional lewat `analytics::ordered_finite_series` (tanpa `mut` dan tanpa `BTreeMap`).
-fn series_of(window: &ReadingWindow, p: Parameter) -> Series {
-    ordered_finite_series(window, p)
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Run {
     start: DateTime<Utc>,
@@ -174,7 +168,7 @@ fn waterlogging_anomaly(r: Run, cfg: &WaterloggingConfig) -> Anomaly {
 
 /// Kelembapan tinggi kontinu selama minimal `min_duration`.
 pub fn detect_waterlogging(window: &ReadingWindow, cfg: &WaterloggingConfig) -> Vec<Anomaly> {
-    let series = series_of(window, Parameter::Moisture);
+    let series = ordered_finite_series(window, Parameter::Moisture);
     find_runs(&series, |v| v >= cfg.moisture_threshold_pct)
         .into_iter()
         .filter(|r| r.end - r.start >= cfg.min_duration)
@@ -215,7 +209,7 @@ fn acid_shock_from_pair(pair: &[(DateTime<Utc>, f32)], cfg: &AcidShockConfig) ->
 ///   `Some(Anomaly)` jika penurunan `p0 - p1 >= cfg.min_drop` dalam selang `<= cfg.max_interval`,
 ///   atau `None` untuk mengabaikan pasangan normal dalam satu lintasan fungsional.
 pub fn detect_acid_shock(window: &ReadingWindow, cfg: &AcidShockConfig) -> Vec<Anomaly> {
-    let series = series_of(window, Parameter::Ph);
+    let series = ordered_finite_series(window, Parameter::Ph);
     series
         .windows(2)
         .filter_map(|pair| acid_shock_from_pair(pair, cfg))
@@ -252,7 +246,7 @@ fn alkaline_shock_from_pair(
 
 /// Lonjakan kenaikan pH mendadak (mis. *over-liming*): pH naik tajam antar dua sampel berdekatan.
 pub fn detect_alkaline_shock(window: &ReadingWindow, cfg: &AcidShockConfig) -> Vec<Anomaly> {
-    let series = series_of(window, Parameter::Ph);
+    let series = ordered_finite_series(window, Parameter::Ph);
     series
         .windows(2)
         .filter_map(|pair| alkaline_shock_from_pair(pair, cfg))
@@ -286,7 +280,7 @@ fn salinity_anomaly(r: Run, cfg: &SalinityConfig) -> Anomaly {
 ///   Tabel 1 — EC 0.7–3.0 mS/cm diklasifikasikan sebagai pembatasan ringan–sedang (*slight to
 ///   moderate*) dan EC >= 3.0 mS/cm sebagai pembatasan berat (*severe salinity restriction*).
 pub fn detect_salinity_stress(window: &ReadingWindow, cfg: &SalinityConfig) -> Vec<Anomaly> {
-    let series = series_of(window, Parameter::Ec);
+    let series = ordered_finite_series(window, Parameter::Ec);
     find_runs(&series, |v| v > cfg.ec_threshold_ms_cm)
         .into_iter()
         .filter(|r| r.count >= cfg.min_consecutive)

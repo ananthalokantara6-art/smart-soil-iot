@@ -1,7 +1,7 @@
 //! Anggota 1: Pipeline orkestrasi fungsional monadik multi-parameter.
 
 use chrono::{DateTime, Utc};
-use soil_contracts::{AnalysisResult, Parameter, Provenance, ReadingWindow, Trend};
+use soil_contracts::{AnalysisResult, Confidence, Parameter, Provenance, ReadingWindow, Trend};
 
 use crate::analytics::{
     anomaly, forecast, ordered_finite_series, quality_weighted_confidence, sqi, statistics, trends,
@@ -50,11 +50,103 @@ struct ParamSummary {
     trend: Option<Trend>,
 }
 
+/// Mengevaluasi satu parameter terpantau: mengurutkan deret finite, menghaluskan dengan
+/// SMA-3, lalu menghitung rata-rata jendela, nilai terkini terhaluskan, dan tren per jam.
+fn summarize_parameter(
+    window: &ReadingWindow,
+    param: Parameter,
+    confidence: Confidence,
+) -> Option<ParamSummary> {
+    let raw = ordered_finite_series(window, param);
+    if raw.is_empty() {
+        return None;
+    }
+    let smoothed = smooth_series(&raw);
+    let vals_f64: Vec<f64> = smoothed.iter().map(|(_, v)| f64::from(*v)).collect();
+    let mean = statistics::mean(&vals_f64).map(|avg| avg as f32);
+    let latest = smoothed.last().map(|&(_, v)| v);
+    let trend = trends::evaluate_trend(param, &smoothed, confidence);
+    Some(ParamSummary {
+        param,
+        mean,
+        latest,
+        trend,
+    })
+}
+
+/// Mengambil nilai terkini hasil penghalusan SMA-3 untuk satu parameter dari daftar ringkasan.
+fn latest_for(summaries: &[ParamSummary], target: Parameter) -> Option<f32> {
+    summaries
+        .iter()
+        .find(|item| item.param == target)
+        .and_then(|item| item.latest)
+}
+
+/// Label kunci provenance untuk rata-rata historis masing-masing parameter tanah.
+fn param_label(param: Parameter) -> &'static str {
+    match param {
+        Parameter::Moisture => "mean_moisture_pct",
+        Parameter::Ph => "mean_ph",
+        Parameter::Ec => "mean_ec_ms_cm",
+        Parameter::Temperature => "mean_temperature_c",
+        Parameter::Npk => "mean_npk_pct",
+    }
+}
+
+/// Menyusun entri provenance SQI bila nilai terkini kelembapan, pH, dan EC tersedia.
+fn build_sqi_inputs(
+    current_moisture: f32,
+    current_ph: Option<f32>,
+    current_ec: Option<f32>,
+) -> Vec<String> {
+    current_ph
+        .zip(current_ec)
+        .and_then(|(ph, ec)| {
+            sqi::calculate_sqi(f64::from(current_moisture), f64::from(ph), f64::from(ec)).ok()
+        })
+        .map(|idx| {
+            vec![
+                format!("sqi_score={:.1}", idx.score),
+                format!("sqi_category={:?}", idx.category),
+            ]
+        })
+        .unwrap_or_default()
+}
+
+/// Menyusun entri provenance prakiraan 12 jam dari hasil `forecast::forecast_soil`.
+fn build_forecast_inputs(window: &ReadingWindow) -> Vec<String> {
+    let Some(h12) = forecast::forecast_soil(window).ok().and_then(|rep| {
+        rep.horizons
+            .into_iter()
+            .find(|h| (h.horizon_hours - 12.0).abs() < f32::EPSILON)
+    }) else {
+        return Vec::new();
+    };
+
+    let moisture_entry = h12
+        .parameters
+        .iter()
+        .find(|p| p.parameter == Parameter::Moisture)
+        .map(|p| format!("forecast_12h_moisture_pct={:.2}", p.predicted_value));
+    let sqi_entry = h12
+        .predicted_sqi
+        .map(|s| format!("forecast_12h_sqi={:.1}({:?})", s.score, s.category));
+    let conf_entry = Some(format!(
+        "forecast_12h_confidence={:.2}",
+        h12.confidence.value()
+    ));
+
+    [moisture_entry, sqi_entry, conf_entry]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Jalankan pipeline analitik fungsional secara monadik tanpa mutasi variabel.
 ///
 /// Parameter `window: &ReadingWindow` (dari `soil_contracts`) adalah wadah kumpulan
 /// data pembacaan sensor milik satu petak (`plot_id`) pada rentang waktu `from..to`.
-/// Pipeline mengekstrak deret tiap parameter lewat `window.series(param)`, menghaluskannya
+/// Pipeline mengekstrak deret tiap parameter lewat `ordered_finite_series`, menghaluskannya
 /// dengan SMA-3, lalu menghitung rata-rata jendela (historis), kondisi terkini terhaluskan
 /// (`latest` untuk skor risiko & SQI agar transisi kering↔jenuh tidak tertutupi rata-rata
 /// 24 jam), tren (`trends::evaluate_trend`), prakiraan 12 jam (`forecast::forecast_soil`),
@@ -66,93 +158,17 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     }
 
     let confidence = quality_weighted_confidence(window);
-
-    // Evaluasi setiap parameter terpantau (Moisture, Ph, Ec, Temperature, Npk) secara fungsional:
-    // parameter yang tidak punya data valid di-skip oleh `filter_map`, sisanya diurutkan,
-    // dihaluskan (SMA-3), lalu dihitung rata-rata jendela, nilai terkini terhaluskan, dan tren per jam.
     let per_param: Vec<ParamSummary> = MONITORED_PARAMETERS
         .iter()
-        .filter_map(|&param| {
-            let raw = ordered_finite_series(window, param);
-            if raw.is_empty() {
-                return None;
-            }
-            let smoothed = smooth_series(&raw);
-            let vals_f64: Vec<f64> = smoothed.iter().map(|(_, v)| f64::from(*v)).collect();
-            let mean = statistics::mean(&vals_f64).map(|avg| avg as f32);
-            let latest = smoothed.last().map(|&(_, v)| v);
-            let trend = trends::evaluate_trend(param, &smoothed, confidence);
-            Some(ParamSummary {
-                param,
-                mean,
-                latest,
-                trend,
-            })
-        })
+        .filter_map(|&param| summarize_parameter(window, param, confidence))
         .collect();
 
-    // Closure pencari nilai terkini terhaluskan per parameter dari hasil `per_param`:
-    // evaluasi risiko & SQI memakai nilai terkini SMA-3 agar perubahan kondisi tanah
-    // (mis. dari kering 0% menjadi tergenang 100%) langsung tercermin dan konsisten dengan
-    // deteksi anomali, prakiraan EMA, serta preskripsi DSS.
-    let latest_for = |target: Parameter| -> Option<f32> {
-        per_param
-            .iter()
-            .find_map(|item| (item.param == target).then_some(item.latest).flatten())
-    };
+    let current_moisture = latest_for(&per_param, Parameter::Moisture).unwrap_or(0.0);
+    let current_ph = latest_for(&per_param, Parameter::Ph);
+    let current_ec = latest_for(&per_param, Parameter::Ec);
 
-    let param_label = |param: Parameter| match param {
-        Parameter::Moisture => "mean_moisture_pct",
-        Parameter::Ph => "mean_ph",
-        Parameter::Ec => "mean_ec_ms_cm",
-        Parameter::Temperature => "mean_temperature_c",
-        Parameter::Npk => "mean_npk_pct",
-    };
-
-    let current_moisture = latest_for(Parameter::Moisture).unwrap_or(0.0);
-    let current_ph = latest_for(Parameter::Ph);
-    let current_ec = latest_for(Parameter::Ec);
-
-    let sqi_inputs: Vec<String> = current_ph
-        .zip(current_ec)
-        .and_then(|(ph, ec)| {
-            sqi::calculate_sqi(f64::from(current_moisture), f64::from(ph), f64::from(ec)).ok()
-        })
-        .map(|idx| {
-            vec![
-                format!("sqi_score={:.1}", idx.score),
-                format!("sqi_category={:?}", idx.category),
-            ]
-        })
-        .unwrap_or_default();
-
-    let forecast_inputs: Vec<String> = forecast::forecast_soil(window)
-        .ok()
-        .and_then(|rep| {
-            rep.horizons
-                .into_iter()
-                .find(|h| (h.horizon_hours - 12.0).abs() < f32::EPSILON)
-        })
-        .map(|h12| {
-            let moisture_entry = h12
-                .parameters
-                .iter()
-                .find(|p| p.parameter == Parameter::Moisture)
-                .map(|p| format!("forecast_12h_moisture_pct={:.2}", p.predicted_value));
-            let sqi_entry = h12
-                .predicted_sqi
-                .map(|s| format!("forecast_12h_sqi={:.1}({:?})", s.score, s.category));
-            let conf_entry = Some(format!(
-                "forecast_12h_confidence={:.2}",
-                h12.confidence.value()
-            ));
-            moisture_entry
-                .into_iter()
-                .chain(sqi_entry)
-                .chain(conf_entry)
-                .collect()
-        })
-        .unwrap_or_default();
+    let sqi_inputs = build_sqi_inputs(current_moisture, current_ph, current_ec);
+    let forecast_inputs = build_forecast_inputs(window);
 
     let inputs: Vec<String> = [
         format!("samples={}", moisture.len()),
