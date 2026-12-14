@@ -1,0 +1,23 @@
+{
+  "rules": [
+    {
+      "rule_id": "R-WET-01",
+      "risk_kind": "waterlogging",
+      "min_level": "high",
+      "action": "Buka/perbaiki drainase dan tunda penyiraman",
+      "note": "risiko waterlogging tinggi, drainase perlu dibuka."
+    },
+    {
+      "rule_id": "R-DRY-01",
+      "risk_kind": "dryness",
+      "min_level": "high",
+      "action": "Lakukan irigasi/pembasahan lahan",
+      "note": "risiko kekeringan tinggi, lahan perlu dibasahi."
+    }
+  ],
+  "default": {
+    "rule_id": "R-OK-01",
+    "action": "Pertahankan kondisi saat ini",
+    "note": "tidak ada risiko tinggi, kondisi dipertahankan."
+  }
+}

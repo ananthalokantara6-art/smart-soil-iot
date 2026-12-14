@@ -29,9 +29,10 @@ struct AppState {
     rules: Arc<dyn RuleRepository>,
 }
 
-/// Router dashboard pakar. `catalog` dan `rules` biasanya
-/// [`crate::catalog::InMemoryPlantCatalog`] dan [`crate::knowledge_base::InMemoryRuleRepository`],
-/// tapi bisa diganti implementasi lain selama tetap mengikuti trait `soil_contracts`.
+/// Router dashboard pakar. Di server utama (`soil_server`), `catalog` dan `rules` adalah
+/// `OrmPlatform` M3 (database Supabase); di tes dipakai
+/// [`crate::catalog::InMemoryPlantCatalog`] dan [`crate::knowledge_base::InMemoryRuleRepository`].
+/// Implementasi apa pun boleh selama mengikuti trait `soil_contracts`.
 pub fn router(catalog: Arc<dyn PlantCatalog>, rules: Arc<dyn RuleRepository>) -> Router {
     let state = AppState { catalog, rules };
     Router::new()
