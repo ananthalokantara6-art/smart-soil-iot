@@ -22,7 +22,10 @@ use serde_json::json;
 use m2_gateway::contracts::PlotMeta as M2PlotMeta;
 use m2_gateway::http::{build_router as build_m2_router, DeviceProvisionHook, M2HttpState};
 use m2_gateway::m3_forwarder::{deterministic_uuid_from_slug, M3Forwarder};
+use m2_gateway::rbac::Role as M2Role;
+use m2_gateway::user::User as M2User;
 use m3_platform::devices::DeviceMeta as M3DeviceMeta;
+use m3_platform::orm_store::UserRecord as M3UserRecord;
 use m3_platform::plots::PlotMeta as M3PlotMeta;
 use m3_platform::{api as m3_api, OrmPlatform};
 use m4_analytics::analytics::forecast::{forecast_soil, SoilForecastReport};
@@ -48,6 +51,33 @@ struct OrmProvisionHook {
 impl DeviceProvisionHook for OrmProvisionHook {
     async fn on_device_provisioned(&self, device_id: &str, name: &str, plot: &M2PlotMeta) {
         sync_m2_device_to_orm(&self.platform, self.catalog.as_ref(), device_id, name, plot).await;
+    }
+
+    async fn on_interval_updated(&self, device_id: &str, interval_sec: u64) {
+        let _ = self
+            .platform
+            .update_device_sampling_interval(device_id, interval_sec as i64)
+            .await;
+    }
+
+    async fn on_owner_updated(&self, device_id: &str, owner_username: &str) {
+        let _ = self
+            .platform
+            .update_device_owner(device_id, Some(owner_username))
+            .await;
+    }
+
+    async fn on_user_upserted(&self, username: &str, password: &str, role: &str) {
+        let rec = M3UserRecord {
+            username: username.to_string(),
+            user_id: username.to_string(),
+            email: format!("{username}@smartsoil.local"),
+            password_hash: password.to_string(),
+            role: role.to_string(),
+            devices: Vec::new(),
+            updated_at: Utc::now(),
+        };
+        let _ = self.platform.upsert_user(rec).await;
     }
 }
 
@@ -121,6 +151,46 @@ pub async fn build_unified_router(
     let m2_state = M2HttpState::new_default()
         .with_m3_forwarder(m3_forwarder)
         .with_provision_hook(Some(hook));
+
+    // Muat ulang interval sampling, pemilik perangkat, dan user tersimpan dari database (anti-reset).
+    if let Ok(intervals) = platform.list_device_sampling_intervals().await {
+        let mut snap = m2_state.snapshot.lock().unwrap();
+        for (dev_id, sec) in intervals {
+            if sec > 0 {
+                if let Ok(next_reg) = snap.registry.ubah_interval_murni(&dev_id, sec as u64) {
+                    snap.registry = next_reg;
+                }
+            }
+        }
+    }
+    if let Ok(owners) = platform.list_device_owners().await {
+        let mut snap = m2_state.snapshot.lock().unwrap();
+        for (dev_id, owner) in owners {
+            if let Ok(next_kep) = snap.kepemilikan.ubah_pemilik_murni(&dev_id, &owner) {
+                snap.kepemilikan = next_kep;
+            }
+        }
+    }
+    if let Ok(db_users) = platform.list_users().await {
+        let mut snap = m2_state.snapshot.lock().unwrap();
+        for u in db_users {
+            if !snap.users.iter().any(|existing| existing.username == u.username) {
+                let role = match u.role.as_str() {
+                    "Admin" => M2Role::Admin,
+                    "Viewer" => M2Role::Viewer,
+                    _ => M2Role::Operator,
+                };
+                snap.users.push(M2User {
+                    id: u.user_id,
+                    username: u.username,
+                    email: u.email,
+                    password: Some(u.password_hash),
+                    role,
+                    perangkat: u.devices,
+                });
+            }
+        }
+    }
 
     // Sinkronkan metadata perangkat fisik awal (esp32-gambut-01) ke OrmPlatform dengan 0 pembacaan sensor.
     let initial_devices: Vec<(String, String, M2PlotMeta)> = {

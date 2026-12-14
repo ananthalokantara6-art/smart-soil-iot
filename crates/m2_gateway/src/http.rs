@@ -36,6 +36,9 @@ use crate::retry::enqueue_after_retry_exhausted;
 #[async_trait]
 pub trait DeviceProvisionHook: Send + Sync {
     async fn on_device_provisioned(&self, device_id: &str, name: &str, plot: &PlotMeta);
+    async fn on_interval_updated(&self, _device_id: &str, _interval_sec: u64) {}
+    async fn on_owner_updated(&self, _device_id: &str, _owner_username: &str) {}
+    async fn on_user_upserted(&self, _username: &str, _password: &str, _role: &str) {}
 }
 
 #[derive(Clone)]

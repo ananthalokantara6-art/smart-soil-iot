@@ -285,6 +285,14 @@ pub async fn register_handler(
 
     match hasil {
         Ok(Some(user)) => {
+            if let Some(hook) = &state.provision_hook {
+                hook.on_user_upserted(
+                    &user.username,
+                    &payload.password,
+                    &format!("{:?}", user.role),
+                )
+                .await;
+            }
             let token = issue_session_token(&state, &user.username);
             (
                 StatusCode::CREATED,
@@ -468,33 +476,46 @@ pub async fn update_interval_handler(
         Err(err_resp) => return err_resp.into_response(),
     };
 
-    let mut guard = state.snapshot.lock().unwrap();
-    if let Err(err_msg) = otorisasi_aksi_perangkat(
-        &user.username,
-        &user.role,
-        &Aksi::Kontrol,
-        &payload.device_id,
-        &guard.kepemilikan,
-    ) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ApiResponse {
-                success: false,
-                message: err_msg,
-            }),
-        )
-            .into_response();
-    }
+    let update_res = {
+        let mut guard = state.snapshot.lock().unwrap();
+        if let Err(err_msg) = otorisasi_aksi_perangkat(
+            &user.username,
+            &user.role,
+            &Aksi::Kontrol,
+            &payload.device_id,
+            &guard.kepemilikan,
+        ) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ApiResponse {
+                    success: false,
+                    message: err_msg,
+                }),
+            )
+                .into_response();
+        }
 
-    match guard
-        .registry
-        .ubah_interval_murni(&payload.device_id, payload.interval_sec)
-    {
-        Ok(next_reg) => {
-            *guard = GatewaySnapshot {
-                registry: next_reg,
-                ..guard.clone()
-            };
+        match guard
+            .registry
+            .ubah_interval_murni(&payload.device_id, payload.interval_sec)
+        {
+            Ok(next_reg) => {
+                *guard = GatewaySnapshot {
+                    registry: next_reg,
+                    ..guard.clone()
+                };
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    };
+
+    match update_res {
+        Ok(()) => {
+            if let Some(hook) = &state.provision_hook {
+                hook.on_interval_updated(&payload.device_id, payload.interval_sec)
+                    .await;
+            }
             (
                 StatusCode::OK,
                 Json(ApiResponse {
@@ -646,30 +667,42 @@ pub async fn update_device_owner_handler(
             .into_response();
     }
 
-    let mut guard = state.snapshot.lock().unwrap();
     let new_owner = payload.new_owner_username.trim();
-    if !guard.users.iter().any(|u| u.username == new_owner) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse {
-                success: false,
-                message: format!("Pengguna '{new_owner}' tidak ditemukan"),
-            }),
-        )
-            .into_response();
-    }
+    let owner_res = {
+        let mut guard = state.snapshot.lock().unwrap();
+        if !guard.users.iter().any(|u| u.username == new_owner) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse {
+                    success: false,
+                    message: format!("Pengguna '{new_owner}' tidak ditemukan"),
+                }),
+            )
+                .into_response();
+        }
 
-    match guard
-        .kepemilikan
-        .ubah_pemilik_murni(&payload.device_id, new_owner)
-    {
-        Ok(next_kep) => {
-            let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
-            *guard = GatewaySnapshot {
-                kepemilikan: next_kep,
-                users: next_users,
-                ..guard.clone()
-            };
+        match guard
+            .kepemilikan
+            .ubah_pemilik_murni(&payload.device_id, new_owner)
+        {
+            Ok(next_kep) => {
+                let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
+                *guard = GatewaySnapshot {
+                    kepemilikan: next_kep,
+                    users: next_users,
+                    ..guard.clone()
+                };
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    };
+
+    match owner_res {
+        Ok(()) => {
+            if let Some(hook) = &state.provision_hook {
+                hook.on_owner_updated(&payload.device_id, new_owner).await;
+            }
             (
                 StatusCode::OK,
                 Json(ApiResponse {
