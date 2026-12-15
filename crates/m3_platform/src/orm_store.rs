@@ -466,6 +466,70 @@ impl OrmPlatform {
             .transpose()
     }
 
+    pub async fn delete_device(&self, id_or_external: &str) -> Result<bool> {
+        let key = id_or_external.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let Some(existing) = device::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(device::Column::DeviceId.eq(key))
+                    .add(device::Column::ExternalId.eq(key)),
+            )
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(false);
+        };
+
+        let dev_id = existing.device_id.clone();
+        let maybe_plot_id = existing.plot_id.clone();
+
+        reading::Entity::delete_many()
+            .filter(reading::Column::DeviceId.eq(&dev_id))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+
+        let res = device::Entity::delete_by_id(dev_id)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+
+        if let Some(pid) = maybe_plot_id {
+            let remaining_on_plot = device::Entity::find()
+                .filter(device::Column::PlotId.eq(&pid))
+                .all(&self.db)
+                .await
+                .map_err(db_err)?;
+            if remaining_on_plot.is_empty() {
+                alert::Entity::delete_many()
+                    .filter(alert::Column::PlotId.eq(&pid))
+                    .exec(&self.db)
+                    .await
+                    .map_err(db_err)?;
+                plot_plant::Entity::delete_many()
+                    .filter(plot_plant::Column::PlotId.eq(&pid))
+                    .exec(&self.db)
+                    .await
+                    .map_err(db_err)?;
+                plot_alias::Entity::delete_many()
+                    .filter(plot_alias::Column::PlotId.eq(&pid))
+                    .exec(&self.db)
+                    .await
+                    .map_err(db_err)?;
+                let _ = plot::Entity::delete_by_id(pid)
+                    .exec(&self.db)
+                    .await
+                    .map_err(db_err)?;
+            }
+        }
+
+        Ok(res.rows_affected > 0)
+    }
+
     pub async fn device_by_external(&self, external_id: &str) -> Result<Option<DeviceMeta>> {
         device::Entity::find()
             .filter(device::Column::ExternalId.eq(external_id))

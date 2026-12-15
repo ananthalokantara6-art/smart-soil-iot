@@ -1,12 +1,5 @@
-//! Jembatan Integrasi HTTP Modul 2 -> Modul 3 (`m3_platform` / Database ORM).
-//!
-//! Arsitektur *Pure Core, Thin Async Shell*:
-//! - **Pure Core**: Pemetaan UUID deterministik RFC 4122, konversi & clamping rentang fisik
-//!   `SoilReading` agar lolos `validate_reading` M3 tanpa kehilangan `QualityFlag::Bad`,
-//!   serta parser URL & HTTP/1.1 response tanpa `mut`.
-//! - **Async Shell**: Pengiriman `POST /api/v1/readings` & `POST /api/v1/readings/batch`,
-//!   resolusi otomatis `external_id` (`esp32-gambut-01` <-> `ESP32-GAMBUT-01`) melalui
-//!   `GET /api/v1/devices` & `POST /api/v1/plots`, serta *exponential backoff retry* (`crate::retry`).
+//! m3_forwarder.rs mengirim SoilReading tadi lewat HTTP (POST /api/v1/readings) ke Modul 3.
+//! Kalau Modul 3 sedang gagal dihubungi, retry/mod.rs mengulang kirim dengan jeda makin lama (500 ms → 1000 ms → 2000 ms). Kalau tetap gagal, masuk ke offline_buffer dan otomatis dikirim ulang saat nyambung lagi (flush_offline_buffer_pure).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

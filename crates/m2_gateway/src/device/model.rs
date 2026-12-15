@@ -51,9 +51,9 @@ impl Device {
     /// Bukti Pemrograman Fungsional (Immutable Struct Update):
     /// Menghasilkan instance `Device` baru dengan interval baru tanpa memutasi (`&mut`) data lama.
     pub fn with_sampling_interval(&self, interval_sec: u64) -> Result<Self, String> {
-        if !(5..=86_400).contains(&interval_sec) {
+        if !(10..=86_400).contains(&interval_sec) {
             return Err(
-                "Interval sampling harus berada di antara 5 hingga 86400 detik".to_string(),
+                "Interval sampling harus berada di antara 10 hingga 86400 detik".to_string(),
             );
         }
         Ok(Self {

@@ -76,7 +76,7 @@ pub fn process_m1_snapshot_pure(
     }
 }
 
-/// Langkah 1 (Fungsi Murni): Menyimpan data ke Offline Buffer secara imutabel jika jaringan mati.
+/// Pos 1 (tangani_jaringan_offline): Kalau jaringan mati, data dititipkan ke antrean cadangan (offline_buffer).
 pub fn tangani_jaringan_offline(
     snapshot: &GatewaySnapshot,
     raw: &RawReading,
@@ -102,7 +102,7 @@ pub fn tangani_jaringan_offline(
     )
 }
 
-/// Langkah 2 (Fungsi Murni): Memastikan event_id belum pernah diproses sebelumnya (Idempotency).
+/// Pos 2 (validasi_duplikasi_event): Cek apakah surat ini pernah diproses (409 jika ganda).
 #[allow(clippy::result_large_err)]
 pub fn validasi_duplikasi_event(
     processed_events: &HashSet<String>,
@@ -117,7 +117,7 @@ pub fn validasi_duplikasi_event(
     Ok(())
 }
 
-/// Langkah 3 (Fungsi Murni): Memastikan perangkat terdaftar di Registry Modul 2.
+/// Pos 3 (validasi_perangkat_terdaftar): Cek apakah alatnya terdaftar (401 jika alat liar).
 #[allow(clippy::result_large_err)]
 pub fn validasi_perangkat_terdaftar<'a>(
     registry: &'a Registry,
@@ -131,7 +131,7 @@ pub fn validasi_perangkat_terdaftar<'a>(
         })
 }
 
-/// Langkah 4 (Fungsi Murni): Memastikan perangkat sudah dipetakan ke pemilik dan PlotMeta Modul 3.
+/// Pos 4 (validasi_pemetaan_kepemilikan): Cek siapa pemilik alat ini dan di petak lahan (PlotMeta) mana (403 jika belum dipetakan).
 #[allow(clippy::result_large_err)]
 pub fn validasi_pemetaan_kepemilikan(
     kepemilikan: &Kepemilikan,
@@ -149,7 +149,7 @@ pub fn validasi_pemetaan_kepemilikan(
     }
 }
 
-/// Langkah 5 (Fungsi Murni): Memeriksa apakah pengiriman data mematuhi interval sampling perangkat.
+/// Pos 5 (validasi_interval_sampling): Cek apakah alat kirim terlalu cepat (429 untuk hemat baterai & kuota).
 #[allow(clippy::result_large_err)]
 pub fn validasi_interval_sampling(
     last_sampling_time: &HashMap<String, u64>,
@@ -172,7 +172,7 @@ pub fn validasi_interval_sampling(
     })
 }
 
-/// Langkah 6 (Fungsi Murni): Validasi rentang fisik, transformasi SoilReading, dan deteksi anomali edge.
+/// Pos 6 (bangun_envelope_m3): Cek angka sensor wajar atau aneh (anomaly/classifiers.rs & rules.rs). Kalau parah, statusnya Bad dan alarm buzzer aktif. Data bersihnya sekarang berubah nama menjadi SoilReading dan dibungkus bersama PlotMeta ke dalam amplop M3IngestEnvelope.
 #[allow(clippy::result_large_err)]
 pub fn bangun_envelope_m3(
     raw: &RawReading,
@@ -193,7 +193,7 @@ pub fn bangun_envelope_m3(
     })
 }
 
-/// Langkah 7 (Fungsi Murni): Membangun GatewaySnapshot baru secara imutabel setelah validasi sukses.
+/// Pos 7 (perbarui_snapshot_sukses): Membuat catatan kondisi terbaru (GatewaySnapshot baru) tanpa mengubah catatan lama (immutable).
 pub fn perbarui_snapshot_sukses(
     snapshot: &GatewaySnapshot,
     raw: &RawReading,

@@ -175,7 +175,11 @@ fn authenticate_headers(
             .and_then(|sessions| sessions.get(token).cloned());
         if let Some(username) = maybe_username {
             let guard = state.snapshot.lock().unwrap();
-            if let Some(user) = guard.users.iter().find(|u| u.username == username) {
+            if let Some(user) = guard
+                .users
+                .iter()
+                .find(|u| u.username.eq_ignore_ascii_case(&username))
+            {
                 return Ok(user.clone());
             }
         }
@@ -212,8 +216,8 @@ fn authenticate_headers(
 }
 
 fn issue_session_token(state: &M2HttpState, username: &str) -> String {
-    let n = state.session_counter.fetch_add(1, Ordering::Relaxed);
-    let token = format!("sess-{n}-{username}");
+    let _ = state.session_counter.fetch_add(1, Ordering::Relaxed);
+    let token = format!("sess-{}", uuid::Uuid::new_v4());
     state
         .sessions
         .lock()
@@ -261,7 +265,7 @@ pub async fn register_handler(
     Json(payload): Json<RegisterUserPayload>,
 ) -> impl IntoResponse {
     let hasil = {
-        let mut guard = state.snapshot.lock().unwrap();
+        let guard = state.snapshot.lock().unwrap();
         register_mandiri_murni(
             &guard.users,
             &payload.username,
@@ -271,27 +275,51 @@ pub async fn register_handler(
         )
         .map(|added| {
             let synced = sinkron_perangkat_user_murni(&added, &guard.kepemilikan);
-            let created = synced
-                .iter()
+            synced
+                .into_iter()
                 .find(|u| u.username.eq_ignore_ascii_case(payload.username.trim()))
-                .cloned();
-            *guard = GatewaySnapshot {
-                users: synced,
-                ..guard.clone()
-            };
-            created
         })
     };
 
     match hasil {
         Ok(Some(user)) => {
             if let Some(hook) = &state.provision_hook {
-                hook.on_user_upserted(
-                    &user.username,
+                if let Err(db_err) = hook
+                    .on_user_upserted(
+                        &user.username,
+                        &user.email,
+                        user.password.as_deref().unwrap_or(""),
+                        &format!("{:?}", user.role),
+                        &user.perangkat,
+                    )
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(LoginResponse {
+                            success: false,
+                            message: db_err,
+                            token: None,
+                            user: None,
+                        }),
+                    );
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(added) = register_mandiri_murni(
+                    &guard.users,
+                    &payload.username,
+                    &payload.email,
                     &payload.password,
-                    &format!("{:?}", user.role),
-                )
-                .await;
+                    payload.role.as_deref(),
+                ) {
+                    let synced = sinkron_perangkat_user_murni(&added, &guard.kepemilikan);
+                    *guard = GatewaySnapshot {
+                        users: synced,
+                        ..guard.clone()
+                    };
+                }
             }
             let token = issue_session_token(&state, &user.username);
             (
@@ -337,7 +365,7 @@ pub async fn forgot_password_handler(
     Json(payload): Json<ForgotPasswordPayload>,
 ) -> impl IntoResponse {
     let hasil = {
-        let mut guard = state.snapshot.lock().unwrap();
+        let guard = state.snapshot.lock().unwrap();
         reset_password_murni(
             &guard.users,
             &payload.username,
@@ -345,20 +373,62 @@ pub async fn forgot_password_handler(
             &payload.new_password,
         )
         .map(|updated_users| {
-            *guard = GatewaySnapshot {
-                users: updated_users,
-                ..guard.clone()
-            };
+            updated_users
+                .into_iter()
+                .find(|u| u.username.eq_ignore_ascii_case(payload.username.trim()))
         })
     };
 
     match hasil {
-        Ok(()) => (
-            StatusCode::OK,
+        Ok(Some(updated_user)) => {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(db_err) = hook
+                    .on_user_upserted(
+                        &updated_user.username,
+                        &updated_user.email,
+                        updated_user.password.as_deref().unwrap_or(&payload.new_password),
+                        &format!("{:?}", updated_user.role),
+                        &updated_user.perangkat,
+                    )
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    );
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(updated_users) = reset_password_murni(
+                    &guard.users,
+                    &payload.username,
+                    &payload.email,
+                    &payload.new_password,
+                ) {
+                    *guard = GatewaySnapshot {
+                        users: updated_users,
+                        ..guard.clone()
+                    };
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(ApiResponse {
+                    success: true,
+                    message: "Password berhasil diperbarui. Silakan masuk dengan password baru."
+                        .to_string(),
+                }),
+            )
+        }
+        Ok(None) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse {
-                success: true,
-                message: "Password berhasil diperbarui. Silakan masuk dengan password baru."
-                    .to_string(),
+                success: false,
+                message: "Gagal memuat akun yang diperbarui".to_string(),
             }),
         ),
         Err(err_msg) => (
@@ -477,7 +547,7 @@ pub async fn update_interval_handler(
     };
 
     let update_res = {
-        let mut guard = state.snapshot.lock().unwrap();
+        let guard = state.snapshot.lock().unwrap();
         if let Err(err_msg) = otorisasi_aksi_perangkat(
             &user.username,
             &user.role,
@@ -495,26 +565,40 @@ pub async fn update_interval_handler(
                 .into_response();
         }
 
-        match guard
+        guard
             .registry
             .ubah_interval_murni(&payload.device_id, payload.interval_sec)
-        {
-            Ok(next_reg) => {
-                *guard = GatewaySnapshot {
-                    registry: next_reg,
-                    ..guard.clone()
-                };
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+            .map(|_| ())
     };
 
     match update_res {
         Ok(()) => {
             if let Some(hook) = &state.provision_hook {
-                hook.on_interval_updated(&payload.device_id, payload.interval_sec)
-                    .await;
+                if let Err(db_err) = hook
+                    .on_interval_updated(&payload.device_id, payload.interval_sec)
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(next_reg) = guard
+                    .registry
+                    .ubah_interval_murni(&payload.device_id, payload.interval_sec)
+                {
+                    *guard = GatewaySnapshot {
+                        registry: next_reg,
+                        ..guard.clone()
+                    };
+                }
             }
             (
                 StatusCode::OK,
@@ -586,8 +670,13 @@ pub async fn register_device_handler(
     let plot_for_hook = payload.plot_meta.clone();
 
     let outcome = {
-        let mut guard = state.snapshot.lock().unwrap();
-        if !guard.users.iter().any(|u| u.username == owner_clean) {
+        let guard = state.snapshot.lock().unwrap();
+        let Some(canonical_owner) = guard
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(&owner_clean))
+            .map(|u| u.username.clone())
+        else {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse {
@@ -596,34 +685,79 @@ pub async fn register_device_handler(
                 }),
             )
                 .into_response();
-        }
-        match guard.registry.registrasi_murni(provisioned) {
-            Ok(next_reg) => {
-                let next_kep = guard.kepemilikan.tetapkan_lengkap_murni(
-                    &device_id_clean,
-                    &owner_clean,
-                    payload.plot_meta,
-                );
-                let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
-                *guard = GatewaySnapshot {
-                    registry: next_reg,
-                    kepemilikan: next_kep,
-                    users: next_users,
-                    ..guard.clone()
-                };
-                Ok(format!(
-                    "Alat '{device_id_clean}' berhasil ditambahkan untuk '{owner_clean}'"
-                ))
-            }
-            Err(e) => Err(e),
-        }
+        };
+        guard
+            .registry
+            .registrasi_murni(provisioned.clone())
+            .map(|_| {
+                (
+                    canonical_owner.clone(),
+                    format!(
+                        "Alat '{device_id_clean}' berhasil ditambahkan untuk '{canonical_owner}'"
+                    ),
+                )
+            })
     };
 
     match outcome {
-        Ok(msg) => {
+        Ok((canonical_owner, msg)) => {
             if let Some(hook) = &state.provision_hook {
-                hook.on_device_provisioned(&device_id_clean, &device_name_clean, &plot_for_hook)
-                    .await;
+                if let Err(db_err) = hook
+                    .on_device_provisioned(&device_id_clean, &device_name_clean, &plot_for_hook)
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+                if let Err(db_err) = hook
+                    .on_interval_updated(&device_id_clean, init_interval)
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+                if let Err(db_err) = hook
+                    .on_owner_updated(&device_id_clean, &canonical_owner)
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(next_reg) = guard.registry.registrasi_murni(provisioned) {
+                    let next_kep = guard.kepemilikan.tetapkan_lengkap_murni(
+                        &device_id_clean,
+                        &canonical_owner,
+                        payload.plot_meta,
+                    );
+                    let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
+                    *guard = GatewaySnapshot {
+                        registry: next_reg,
+                        kepemilikan: next_kep,
+                        users: next_users,
+                        ..guard.clone()
+                    };
+                }
             }
             (
                 StatusCode::CREATED,
@@ -667,41 +801,61 @@ pub async fn update_device_owner_handler(
             .into_response();
     }
 
-    let new_owner = payload.new_owner_username.trim();
+    let new_owner_raw = payload.new_owner_username.trim();
     let owner_res = {
-        let mut guard = state.snapshot.lock().unwrap();
-        if !guard.users.iter().any(|u| u.username == new_owner) {
+        let guard = state.snapshot.lock().unwrap();
+        let Some(canonical_owner) = guard
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(new_owner_raw))
+            .map(|u| u.username.clone())
+        else {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse {
                     success: false,
-                    message: format!("Pengguna '{new_owner}' tidak ditemukan"),
+                    message: format!("Pengguna '{new_owner_raw}' tidak ditemukan"),
                 }),
             )
                 .into_response();
-        }
+        };
 
-        match guard
+        guard
             .kepemilikan
-            .ubah_pemilik_murni(&payload.device_id, new_owner)
-        {
-            Ok(next_kep) => {
-                let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
-                *guard = GatewaySnapshot {
-                    kepemilikan: next_kep,
-                    users: next_users,
-                    ..guard.clone()
-                };
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+            .ubah_pemilik_murni(&payload.device_id, &canonical_owner)
+            .map(|_| canonical_owner)
     };
 
     match owner_res {
-        Ok(()) => {
+        Ok(canonical_owner) => {
             if let Some(hook) = &state.provision_hook {
-                hook.on_owner_updated(&payload.device_id, new_owner).await;
+                if let Err(db_err) = hook
+                    .on_owner_updated(&payload.device_id, &canonical_owner)
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(next_kep) = guard
+                    .kepemilikan
+                    .ubah_pemilik_murni(&payload.device_id, &canonical_owner)
+                {
+                    let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
+                    *guard = GatewaySnapshot {
+                        kepemilikan: next_kep,
+                        users: next_users,
+                        ..guard.clone()
+                    };
+                }
             }
             (
                 StatusCode::OK,
@@ -709,7 +863,7 @@ pub async fn update_device_owner_handler(
                     success: true,
                     message: format!(
                         "Pemilik alat '{}' berhasil dipindahkan ke '{}'",
-                        payload.device_id, new_owner
+                        payload.device_id, canonical_owner
                     ),
                 }),
             )
@@ -747,17 +901,38 @@ pub async fn delete_device_handler(
             .into_response();
     }
 
-    let mut guard = state.snapshot.lock().unwrap();
-    match guard.registry.hapus_murni(&payload.device_id) {
-        Ok(next_reg) => {
-            let next_kep = guard.kepemilikan.hapus_pemetaan_murni(&payload.device_id);
-            let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
-            *guard = GatewaySnapshot {
-                registry: next_reg,
-                kepemilikan: next_kep,
-                users: next_users,
-                ..guard.clone()
-            };
+    let check_res = {
+        let guard = state.snapshot.lock().unwrap();
+        guard.registry.hapus_murni(&payload.device_id).map(|_| ())
+    };
+
+    match check_res {
+        Ok(()) => {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(db_err) = hook.on_device_deleted(&payload.device_id).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(next_reg) = guard.registry.hapus_murni(&payload.device_id) {
+                    let next_kep = guard.kepemilikan.hapus_pemetaan_murni(&payload.device_id);
+                    let next_users = sinkron_perangkat_user_murni(&guard.users, &next_kep);
+                    *guard = GatewaySnapshot {
+                        registry: next_reg,
+                        kepemilikan: next_kep,
+                        users: next_users,
+                        ..guard.clone()
+                    };
+                }
+            }
             (
                 StatusCode::OK,
                 Json(ApiResponse {
@@ -810,20 +985,63 @@ pub async fn add_user_handler(
             .into_response();
     };
 
-    let mut guard = state.snapshot.lock().unwrap();
-    match tambah_user_dengan_email_murni(
-        &guard.users,
-        &payload.username,
-        payload.email.as_deref(),
-        &payload.password,
-        role,
-    ) {
-        Ok(added_users) => {
-            let synced_users = sinkron_perangkat_user_murni(&added_users, &guard.kepemilikan);
-            *guard = GatewaySnapshot {
-                users: synced_users,
-                ..guard.clone()
-            };
+    let add_res = {
+        let guard = state.snapshot.lock().unwrap();
+        tambah_user_dengan_email_murni(
+            &guard.users,
+            &payload.username,
+            payload.email.as_deref(),
+            &payload.password,
+            role.clone(),
+        )
+        .map(|added| {
+            let synced = sinkron_perangkat_user_murni(&added, &guard.kepemilikan);
+            synced
+                .into_iter()
+                .find(|u| u.username.eq_ignore_ascii_case(payload.username.trim()))
+        })
+    };
+
+    match add_res {
+        Ok(Some(created_user)) => {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(db_err) = hook
+                    .on_user_upserted(
+                        &created_user.username,
+                        &created_user.email,
+                        created_user.password.as_deref().unwrap_or(&payload.password),
+                        &format!("{:?}", created_user.role),
+                        &created_user.perangkat,
+                    )
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(added_users) = tambah_user_dengan_email_murni(
+                    &guard.users,
+                    &payload.username,
+                    payload.email.as_deref(),
+                    &payload.password,
+                    role,
+                ) {
+                    let synced_users =
+                        sinkron_perangkat_user_murni(&added_users, &guard.kepemilikan);
+                    *guard = GatewaySnapshot {
+                        users: synced_users,
+                        ..guard.clone()
+                    };
+                }
+            }
             (
                 StatusCode::CREATED,
                 Json(ApiResponse {
@@ -833,6 +1051,14 @@ pub async fn add_user_handler(
             )
                 .into_response()
         }
+        Ok(None) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse {
+                success: false,
+                message: "Gagal memuat akun yang baru ditambahkan".to_string(),
+            }),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(ApiResponse {
@@ -876,13 +1102,48 @@ pub async fn update_user_role_handler(
             .into_response();
     };
 
-    let mut guard = state.snapshot.lock().unwrap();
-    match ubah_role_murni(&guard.users, payload.username.trim(), new_role) {
-        Ok(next_users) => {
-            *guard = GatewaySnapshot {
-                users: next_users,
-                ..guard.clone()
-            };
+    let role_res = {
+        let guard = state.snapshot.lock().unwrap();
+        ubah_role_murni(&guard.users, payload.username.trim(), new_role.clone()).map(|next| {
+            next.into_iter()
+                .find(|u| u.username.eq_ignore_ascii_case(payload.username.trim()))
+        })
+    };
+
+    match role_res {
+        Ok(Some(updated_user)) => {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(db_err) = hook
+                    .on_user_upserted(
+                        &updated_user.username,
+                        &updated_user.email,
+                        updated_user.password.as_deref().unwrap_or(""),
+                        &format!("{:?}", updated_user.role),
+                        &updated_user.perangkat,
+                    )
+                    .await
+                {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(next_users) =
+                    ubah_role_murni(&guard.users, payload.username.trim(), new_role)
+                {
+                    *guard = GatewaySnapshot {
+                        users: next_users,
+                        ..guard.clone()
+                    };
+                }
+            }
             (
                 StatusCode::OK,
                 Json(ApiResponse {
@@ -892,6 +1153,14 @@ pub async fn update_user_role_handler(
             )
                 .into_response()
         }
+        Ok(None) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse {
+                success: false,
+                message: "Gagal memuat akun yang diperbarui".to_string(),
+            }),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(ApiResponse {
@@ -925,34 +1194,59 @@ pub async fn delete_user_handler(
     }
 
     let target = payload.username.trim();
-    let mut guard = state.snapshot.lock().unwrap();
-    let owned_devices = guard.kepemilikan.perangkat_milik(target);
-    if !owned_devices.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse {
-                success: false,
-                message: format!(
-                    "Akun '{target}' masih memiliki alat aktif ({}). Pindahkan pemilik atau hapus alat terlebih dahulu.",
-                    owned_devices.join(", ")
-                ),
-            }),
-        )
-            .into_response();
-    }
+    let del_res = {
+        let guard = state.snapshot.lock().unwrap();
+        let canonical_target = guard
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(target))
+            .map(|u| u.username.as_str())
+            .unwrap_or(target);
+        let owned_devices = guard.kepemilikan.perangkat_milik(canonical_target);
+        if !owned_devices.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse {
+                    success: false,
+                    message: format!(
+                        "Akun '{target}' masih memiliki alat aktif ({}). Pindahkan pemilik atau hapus alat terlebih dahulu.",
+                        owned_devices.join(", ")
+                    ),
+                }),
+            )
+                .into_response();
+        }
+        hapus_user_murni(&guard.users, target).map(|_| ())
+    };
 
-    match hapus_user_murni(&guard.users, target) {
-        Ok(next_users) => {
-            *guard = GatewaySnapshot {
-                users: next_users,
-                ..guard.clone()
-            };
-            drop(guard);
+    match del_res {
+        Ok(()) => {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(db_err) = hook.on_user_deleted(target).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            {
+                let mut guard = state.snapshot.lock().unwrap();
+                if let Ok(next_users) = hapus_user_murni(&guard.users, target) {
+                    *guard = GatewaySnapshot {
+                        users: next_users,
+                        ..guard.clone()
+                    };
+                }
+            }
             state
                 .sessions
                 .lock()
                 .unwrap()
-                .retain(|_, u_name| u_name != target);
+                .retain(|_, u_name| !u_name.eq_ignore_ascii_case(target));
             (
                 StatusCode::OK,
                 Json(ApiResponse {

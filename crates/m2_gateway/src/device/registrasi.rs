@@ -14,6 +14,8 @@ pub struct Registry {
     devices: HashMap<String, Device>,
 }
 
+
+
 impl Registry {
     /// Fungsi murni: Membuat Registry kosong.
     pub fn new() -> Self {

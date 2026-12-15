@@ -126,10 +126,10 @@ impl User {
         }
     }
 
-    /// Fungsi murni & Immutable: Menetapkan password untuk autentikasi backend.
+    /// Fungsi murni & Immutable: Menetapkan password (otomatis di-hash SHA-256) untuk autentikasi backend.
     pub fn with_password(self, password: &str) -> Self {
         Self {
-            password: Some(password.to_string()),
+            password: Some(hash_password_murni(password)),
             ..self
         }
     }
@@ -165,7 +165,107 @@ impl User {
     }
 }
 
-/// Autentikasi (*Authentication*): Memverifikasi username & password secara fungsional murni.
+/// Fungsi murni: Hash password deterministik SHA-256 (`sha256:<hex>`) tanpa crate eksternal.
+/// Idempoten jika string sudah berawalan `sha256:` (misal saat rehydrate dari database).
+pub fn hash_password_murni(password: &str) -> String {
+    if password.starts_with("sha256:") {
+        return password.to_string();
+    }
+    let salted = format!("smartsoil-m2-v1:{password}");
+    format!("sha256:{}", sha256_hex_murni(salted.as_bytes()))
+}
+
+fn sha256_hex_murni(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    let bit_len = (data.len() as u64) * 8;
+    let rem = (data.len() + 1) % 64;
+    let pad_zeros = if rem <= 56 { 56 - rem } else { 120 - rem };
+    let padded: Vec<u8> = data
+        .iter()
+        .copied()
+        .chain(std::iter::once(0x80))
+        .chain(std::iter::repeat_n(0u8, pad_zeros))
+        .chain(bit_len.to_be_bytes())
+        .collect();
+
+    let init_h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let final_h = padded.chunks_exact(64).fold(init_h, |h, chunk| {
+        let w = (0..64).fold([0u32; 64], |mut acc, i| {
+            acc[i] = if i < 16 {
+                u32::from_be_bytes([
+                    chunk[i * 4],
+                    chunk[i * 4 + 1],
+                    chunk[i * 4 + 2],
+                    chunk[i * 4 + 3],
+                ])
+            } else {
+                let s0 =
+                    acc[i - 15].rotate_right(7) ^ acc[i - 15].rotate_right(18) ^ (acc[i - 15] >> 3);
+                let s1 =
+                    acc[i - 2].rotate_right(17) ^ acc[i - 2].rotate_right(19) ^ (acc[i - 2] >> 10);
+                acc[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(acc[i - 7])
+                    .wrapping_add(s1)
+            };
+            acc
+        });
+
+        let [a, b, c, d, e, f, g, hh] = (0..64).fold(h, |[a, b, c, d, e, f, g, hh], i| {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            [
+                temp1.wrapping_add(temp2),
+                a,
+                b,
+                c,
+                d.wrapping_add(temp1),
+                e,
+                f,
+                g,
+            ]
+        });
+
+        [
+            h[0].wrapping_add(a),
+            h[1].wrapping_add(b),
+            h[2].wrapping_add(c),
+            h[3].wrapping_add(d),
+            h[4].wrapping_add(e),
+            h[5].wrapping_add(f),
+            h[6].wrapping_add(g),
+            h[7].wrapping_add(hh),
+        ]
+    });
+
+    final_h.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+/// Autentikasi (*Authentication*): Memverifikasi username (case-insensitive) & password secara fungsional murni.
 pub fn verifikasi_login<'a>(
     users: &'a [User],
     username: &str,
@@ -174,11 +274,13 @@ pub fn verifikasi_login<'a>(
     let clean_user = username.trim();
     let user = users
         .iter()
-        .find(|u| u.username == clean_user)
+        .find(|u| u.username.eq_ignore_ascii_case(clean_user))
         .ok_or_else(|| "Username atau password salah".to_string())?;
 
+    let expected_hash = hash_password_murni(password);
     match user.password.as_deref() {
-        Some(saved) if saved == password => Ok(user),
+        Some(saved) if saved.starts_with("sha256:") && saved == expected_hash => Ok(user),
+        Some(saved) if !saved.starts_with("sha256:") && saved == password => Ok(user),
         _ => Err("Username atau password salah".to_string()),
     }
 }
@@ -328,7 +430,7 @@ pub fn ubah_role_murni(
 ) -> Result<Vec<User>, String> {
     let target = users
         .iter()
-        .find(|u| u.username == target_username)
+        .find(|u| u.username.eq_ignore_ascii_case(target_username))
         .ok_or_else(|| format!("Pengguna '{target_username}' tidak ditemukan"))?;
 
     let jumlah_admin = users.iter().filter(|u| u.role == Role::Admin).count();
@@ -339,7 +441,7 @@ pub fn ubah_role_murni(
     let next_users = users
         .iter()
         .map(|u| {
-            if u.username == target_username {
+            if u.username.eq_ignore_ascii_case(target_username) {
                 u.with_role(role_baru.clone())
             } else {
                 u.clone()
@@ -354,7 +456,7 @@ pub fn ubah_role_murni(
 pub fn hapus_user_murni(users: &[User], target_username: &str) -> Result<Vec<User>, String> {
     let target = users
         .iter()
-        .find(|u| u.username == target_username)
+        .find(|u| u.username.eq_ignore_ascii_case(target_username))
         .ok_or_else(|| format!("Pengguna '{target_username}' tidak ditemukan"))?;
 
     let jumlah_admin = users.iter().filter(|u| u.role == Role::Admin).count();
@@ -364,7 +466,7 @@ pub fn hapus_user_murni(users: &[User], target_username: &str) -> Result<Vec<Use
 
     Ok(users
         .iter()
-        .filter(|u| u.username != target_username)
+        .filter(|u| !u.username.eq_ignore_ascii_case(target_username))
         .cloned()
         .collect())
 }
