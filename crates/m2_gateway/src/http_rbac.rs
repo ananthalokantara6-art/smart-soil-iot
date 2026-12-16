@@ -470,7 +470,10 @@ pub async fn forgot_password_handler(
                     .on_user_upserted(
                         &updated_user.username,
                         &updated_user.email,
-                        updated_user.password.as_deref().unwrap_or(&payload.new_password),
+                        updated_user
+                            .password
+                            .as_deref()
+                            .unwrap_or(&payload.new_password),
                         &format!("{:?}", updated_user.role),
                         &updated_user.perangkat,
                     )
@@ -1107,7 +1110,10 @@ pub async fn add_user_handler(
                     .on_user_upserted(
                         &created_user.username,
                         &created_user.email,
-                        created_user.password.as_deref().unwrap_or(&payload.password),
+                        created_user
+                            .password
+                            .as_deref()
+                            .unwrap_or(&payload.password),
                         &format!("{:?}", created_user.role),
                         &created_user.perangkat,
                     )

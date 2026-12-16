@@ -205,7 +205,7 @@ fn sha256_hex_murni(data: &[u8]) -> String {
         0x5be0cd19,
     ];
 
-    let final_h = padded.chunks_exact(64).fold(init_h, |h, chunk| {
+    let final_h = padded.as_chunks::<64>().0.iter().fold(init_h, |h, chunk| {
         let w: Vec<u32> = (0..64).fold(Vec::with_capacity(64), |acc, i| {
             let next_word = if i < 16 {
                 u32::from_be_bytes([

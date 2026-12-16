@@ -346,18 +346,12 @@ pub async fn build_unified_router(
         }
     }
 
-    let existing_interval_keys: std::collections::HashSet<String> = db_intervals
-        .iter()
-        .map(|(k, _)| k.to_lowercase())
-        .collect();
-    let existing_owner_keys: std::collections::HashSet<String> = db_owners
-        .iter()
-        .map(|(k, _)| k.to_lowercase())
-        .collect();
-    let existing_user_keys: std::collections::HashSet<String> = db_users
-        .iter()
-        .map(|u| u.username.to_lowercase())
-        .collect();
+    let existing_interval_keys: std::collections::HashSet<String> =
+        db_intervals.iter().map(|(k, _)| k.to_lowercase()).collect();
+    let existing_owner_keys: std::collections::HashSet<String> =
+        db_owners.iter().map(|(k, _)| k.to_lowercase()).collect();
+    let existing_user_keys: std::collections::HashSet<String> =
+        db_users.iter().map(|u| u.username.to_lowercase()).collect();
 
     let mut clamped_intervals_to_persist: Vec<(String, i64)> = Vec::new();
     {
@@ -452,10 +446,7 @@ pub async fn build_unified_router(
         // 5. Muat ulang antrean offline_buffer tersimpan.
         for rec in db_buffer {
             if let Ok(raw) = serde_json::from_str::<M2RawReading>(&rec.raw_json) {
-                let reason = format!(
-                    "[{}] Dimuat ulang dari Offline Buffer DB",
-                    rec.protocol
-                );
+                let reason = format!("[{}] Dimuat ulang dari Offline Buffer DB", rec.protocol);
                 snap.offline_buffer = enqueue_offline_with_attempts(
                     &snap.offline_buffer,
                     raw,

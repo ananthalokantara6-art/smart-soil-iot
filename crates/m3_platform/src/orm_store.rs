@@ -883,7 +883,9 @@ impl OrmPlatform {
         let tok = token.trim();
         let usr = username.trim().to_lowercase();
         if tok.is_empty() || usr.is_empty() {
-            return Err(ContractError::Validation("token atau username sesi kosong".into()));
+            return Err(ContractError::Validation(
+                "token atau username sesi kosong".into(),
+            ));
         }
         let model = session::ActiveModel {
             token: Set(tok.to_string()),

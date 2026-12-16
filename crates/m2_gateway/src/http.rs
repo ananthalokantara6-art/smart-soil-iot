@@ -53,7 +53,8 @@ pub trait DeviceProvisionHook: Send + Sync {
         devices: &[String],
     ) -> Result<(), String>;
     async fn on_user_deleted(&self, username: &str) -> Result<(), String>;
-    async fn fetch_user_from_db(&self, username: &str) -> Result<Option<crate::user::User>, String>;
+    async fn fetch_user_from_db(&self, username: &str)
+        -> Result<Option<crate::user::User>, String>;
     async fn on_session_created(&self, token: &str, username: &str) -> Result<(), String>;
     async fn on_session_deleted(&self, token: &str) -> Result<(), String>;
     async fn on_processed_event_recorded(
@@ -427,6 +428,7 @@ pub async fn post_m1_snapshot_handler(
 
 /// Menyiapkan batch `M3IngestEnvelope` dari `offline_buffer` secara murni **tanpa** menghapus
 /// antrean dari memori terlebih dahulu (agar data tidak hilang jika `forward_batch` gagal).
+#[allow(clippy::type_complexity)]
 fn prepare_offline_buffer_for_m3(
     state: &M2HttpState,
 ) -> Option<(
@@ -488,9 +490,7 @@ fn commit_flushed_offline_buffer(
     guard
         .offline_buffer
         .retain(|item| !flushed_event_ids.contains(&item.raw.event_id));
-    guard
-        .processed_events
-        .extend(flushed_snap.processed_events);
+    guard.processed_events.extend(flushed_snap.processed_events);
     for (dev_id, ts) in flushed_snap.last_sampling_time {
         guard
             .last_sampling_time

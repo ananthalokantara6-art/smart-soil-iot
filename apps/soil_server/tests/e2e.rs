@@ -283,7 +283,11 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
         )
         .await;
         assert_eq!(add_u.status(), axum::http::StatusCode::CREATED);
-        assert!(platform.get_user("penelitisementara").await.unwrap().is_some());
+        assert!(platform
+            .get_user("penelitisementara")
+            .await
+            .unwrap()
+            .is_some());
 
         let del_u = m2_gateway::http_rbac::delete_user_handler(
             axum::extract::State(state1.clone()),
@@ -294,7 +298,11 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
         )
         .await;
         assert_eq!(del_u.status(), axum::http::StatusCode::OK);
-        assert!(platform.get_user("penelitisementara").await.unwrap().is_none());
+        assert!(platform
+            .get_user("penelitisementara")
+            .await
+            .unwrap()
+            .is_none());
 
         let role_u = m2_gateway::http_rbac::update_user_role_handler(
             axum::extract::State(state1.clone()),
@@ -530,7 +538,10 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
             )
             .await,
         );
-        assert_eq!(login_siti_old.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            login_siti_old.status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
 
         let login_siti_new = axum::response::IntoResponse::into_response(
             m2_gateway::http_rbac::login_handler(
@@ -583,7 +594,10 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
             )
             .await,
         );
-        assert_eq!(login_deleted_db.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            login_deleted_db.status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
     }
 }
 
