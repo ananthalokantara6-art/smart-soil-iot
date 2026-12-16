@@ -415,18 +415,31 @@ impl M3Forwarder {
         ))
     }
 
+    fn build_wire_batch<'a>(
+        &'a self,
+        envelopes: &'a [M3IngestEnvelope],
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<M3WireSoilReading>, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let Some((first, rest)) = envelopes.split_first() else {
+                return Ok(Vec::new());
+            };
+            let (dev_uuid, plot_uuid) = self
+                .resolve_m3_ids(&first.reading.device_id, &first.plot_meta)
+                .await?;
+            let head = to_m3_wire_reading(&first.reading, &dev_uuid, &plot_uuid);
+            let tail = self.build_wire_batch(rest).await?;
+            Ok(std::iter::once(head).chain(tail).collect())
+        })
+    }
+
     /// Mengirim kumpulan [`M3IngestEnvelope`] hasil *upload-on-reconnect* ke `POST /api/v1/readings/batch`.
     pub async fn forward_batch(&self, envelopes: &[M3IngestEnvelope]) -> Result<usize, String> {
         if envelopes.is_empty() {
             return Ok(0);
         }
-        let mut wire_list = Vec::with_capacity(envelopes.len());
-        for env in envelopes {
-            let (dev_uuid, plot_uuid) = self
-                .resolve_m3_ids(&env.reading.device_id, &env.plot_meta)
-                .await?;
-            wire_list.push(to_m3_wire_reading(&env.reading, &dev_uuid, &plot_uuid));
-        }
+        let wire_list = self.build_wire_batch(envelopes).await?;
         let body = serde_json::to_string(&wire_list)
             .map_err(|e| format!("Gagal serialisasi batch SoilReading M3: {e}"))?;
         let (status, resp_body) = self

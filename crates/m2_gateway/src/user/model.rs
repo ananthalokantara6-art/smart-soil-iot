@@ -206,8 +206,8 @@ fn sha256_hex_murni(data: &[u8]) -> String {
     ];
 
     let final_h = padded.chunks_exact(64).fold(init_h, |h, chunk| {
-        let w = (0..64).fold([0u32; 64], |mut acc, i| {
-            acc[i] = if i < 16 {
+        let w: Vec<u32> = (0..64).fold(Vec::with_capacity(64), |acc, i| {
+            let next_word = if i < 16 {
                 u32::from_be_bytes([
                     chunk[i * 4],
                     chunk[i * 4 + 1],
@@ -224,7 +224,7 @@ fn sha256_hex_murni(data: &[u8]) -> String {
                     .wrapping_add(acc[i - 7])
                     .wrapping_add(s1)
             };
-            acc
+            acc.into_iter().chain(std::iter::once(next_word)).collect()
         });
 
         let [a, b, c, d, e, f, g, hh] = (0..64).fold(h, |[a, b, c, d, e, f, g, hh], i| {
