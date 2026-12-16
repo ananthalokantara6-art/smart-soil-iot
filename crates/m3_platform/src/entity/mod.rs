@@ -5,6 +5,8 @@ pub mod plant_profile;
 pub mod plot;
 pub mod plot_alias;
 pub mod plot_plant;
+pub mod processed_event;
 pub mod reading;
+pub mod session;
 pub mod treatment_rule;
 pub mod user;

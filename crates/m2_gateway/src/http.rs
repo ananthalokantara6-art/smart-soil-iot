@@ -21,7 +21,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use crate::contracts::{M1Snapshot, M3IngestEnvelope, PlotMeta};
+use crate::contracts::{M1Snapshot, M3IngestEnvelope, PlotMeta, RawReading};
 use crate::device::Registry;
 use crate::m3_forwarder::M3Forwarder;
 use crate::pipeline::{
@@ -35,10 +35,40 @@ use crate::retry::enqueue_after_retry_exhausted;
 /// `m2_gateway` perlu meng-import crate `m3_platform`.
 #[async_trait]
 pub trait DeviceProvisionHook: Send + Sync {
-    async fn on_device_provisioned(&self, device_id: &str, name: &str, plot: &PlotMeta);
-    async fn on_interval_updated(&self, _device_id: &str, _interval_sec: u64) {}
-    async fn on_owner_updated(&self, _device_id: &str, _owner_username: &str) {}
-    async fn on_user_upserted(&self, _username: &str, _password: &str, _role: &str) {}
+    async fn on_device_provisioned(
+        &self,
+        device_id: &str,
+        name: &str,
+        plot: &PlotMeta,
+    ) -> Result<(), String>;
+    async fn on_device_deleted(&self, device_id: &str) -> Result<(), String>;
+    async fn on_interval_updated(&self, device_id: &str, interval_sec: u64) -> Result<(), String>;
+    async fn on_owner_updated(&self, device_id: &str, owner_username: &str) -> Result<(), String>;
+    async fn on_user_upserted(
+        &self,
+        username: &str,
+        email: &str,
+        password: &str,
+        role: &str,
+        devices: &[String],
+    ) -> Result<(), String>;
+    async fn on_user_deleted(&self, username: &str) -> Result<(), String>;
+    async fn fetch_user_from_db(&self, username: &str)
+        -> Result<Option<crate::user::User>, String>;
+    async fn on_session_created(&self, token: &str, username: &str) -> Result<(), String>;
+    async fn on_session_deleted(&self, token: &str) -> Result<(), String>;
+    async fn on_processed_event_recorded(
+        &self,
+        event_id: &str,
+        device_id: &str,
+    ) -> Result<(), String>;
+    async fn on_offline_buffer_enqueued(
+        &self,
+        raw: &RawReading,
+        protocol: &str,
+        retry_count: u32,
+    ) -> Result<(), String>;
+    async fn on_offline_buffer_removed(&self, event_ids: &[String]) -> Result<(), String>;
 }
 
 #[derive(Clone)]
@@ -219,6 +249,11 @@ pub async fn post_m1_snapshot_handler(
     match outcome {
         PipelineOutcome::ForwardedToM3 { envelope, message } => {
             let Some(forwarder) = &state.m3_forwarder else {
+                if let Some(hook) = &state.provision_hook {
+                    let _ = hook
+                        .on_processed_event_recorded(&event_id, &device_id)
+                        .await;
+                }
                 return (
                     StatusCode::OK,
                     Json(M2SnapshotAck {
@@ -236,14 +271,55 @@ pub async fn post_m1_snapshot_handler(
             // 1. Kirim pembacaan terbaru ke Modul 3 (POST /api/v1/readings)
             match forwarder.forward_envelope_with_retry(&envelope).await {
                 Ok(_) => {
+                    if let Some(hook) = &state.provision_hook {
+                        if let Err(err) = hook
+                            .on_processed_event_recorded(&event_id, &device_id)
+                            .await
+                        {
+                            eprintln!("Peringatan: gagal mencatat processed_events ke DB: {err}");
+                        }
+                    }
                     // 2. Jika sebelumnya ada Offline Buffer yang tertahan karena M3 mati, upload-on-reconnect!
-                    let pending_envelopes = drain_offline_buffer_for_m3(&state);
-                    let flushed_note = if !pending_envelopes.is_empty() {
-                        match forwarder.forward_batch(&pending_envelopes).await {
-                            Ok(n) => {
-                                format!(" (+{n} antrean Offline Buffer berhasil di-upload ke M3)")
+                    //    PENTING: Jangan kosongkan buffer di memori/DB sebelum `forward_batch` benar-benar sukses.
+                    let prepared = prepare_offline_buffer_for_m3(&state);
+                    let flushed_note = if let Some((
+                        flushed_snap,
+                        flushed_event_ids,
+                        new_envelopes,
+                        pending_envelopes,
+                    )) = prepared
+                    {
+                        if !pending_envelopes.is_empty() {
+                            match forwarder.forward_batch(&pending_envelopes).await {
+                                Ok(n) => {
+                                    commit_flushed_offline_buffer(
+                                        &state,
+                                        flushed_snap,
+                                        &flushed_event_ids,
+                                        new_envelopes,
+                                    );
+                                    if let Some(hook) = &state.provision_hook {
+                                        for eid in &flushed_event_ids {
+                                            let _ = hook
+                                                .on_processed_event_recorded(eid, &device_id)
+                                                .await;
+                                        }
+                                        if let Err(err) =
+                                            hook.on_offline_buffer_removed(&flushed_event_ids).await
+                                        {
+                                            eprintln!(
+                                                "Peringatan: gagal menghapus offline_buffer di DB: {err}"
+                                            );
+                                        }
+                                    }
+                                    format!(
+                                        " (+{n} antrean Offline Buffer berhasil di-upload ke M3)"
+                                    )
+                                }
+                                Err(_) => String::new(),
                             }
-                            Err(_) => String::new(),
+                        } else {
+                            String::new()
                         }
                     } else {
                         String::new()
@@ -266,7 +342,19 @@ pub async fn post_m1_snapshot_handler(
                         .into_response()
                 }
                 Err(m3_err) => {
-                    // Modul 3 sedang offline/unreachable -> amankan di Offline Buffer M2 & balas 202 Accepted ke ESP32
+                    // Modul 3 sedang offline/unreachable -> amankan di Offline Buffer M2 (DB + memori) & balas 202 Accepted ke ESP32
+                    if let Some(hook) = &state.provision_hook {
+                        if let Err(err) = hook
+                            .on_offline_buffer_enqueued(
+                                &raw_for_buffer,
+                                "M2->M3-HTTP",
+                                forwarder.max_attempts,
+                            )
+                            .await
+                        {
+                            eprintln!("Peringatan: gagal menyimpan offline_buffer ke DB: {err}");
+                        }
+                    }
                     let buf_len = {
                         let mut guard = state.snapshot.lock().unwrap();
                         let next_buf = enqueue_after_retry_exhausted(
@@ -298,18 +386,28 @@ pub async fn post_m1_snapshot_handler(
                 }
             }
         }
-        PipelineOutcome::BufferedOffline { message, .. } => (
-            StatusCode::ACCEPTED,
-            Json(M2SnapshotAck {
-                success: true,
-                device_id,
-                event_id,
-                ts,
-                forwarded_to_m3: false,
-                message,
-            }),
-        )
-            .into_response(),
+        PipelineOutcome::BufferedOffline { message, .. } => {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(err) = hook
+                    .on_offline_buffer_enqueued(&raw_for_buffer, "M1-HTTP", 3)
+                    .await
+                {
+                    eprintln!("Peringatan: gagal menyimpan offline_buffer ke DB: {err}");
+                }
+            }
+            (
+                StatusCode::ACCEPTED,
+                Json(M2SnapshotAck {
+                    success: true,
+                    device_id,
+                    event_id,
+                    ts,
+                    forwarded_to_m3: false,
+                    message,
+                }),
+            )
+                .into_response()
+        }
         PipelineOutcome::Rejected { code, reason } => {
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
             (
@@ -328,14 +426,27 @@ pub async fn post_m1_snapshot_handler(
     }
 }
 
-fn drain_offline_buffer_for_m3(state: &M2HttpState) -> Vec<M3IngestEnvelope> {
-    let mut guard = state.snapshot.lock().unwrap();
+/// Menyiapkan batch `M3IngestEnvelope` dari `offline_buffer` secara murni **tanpa** menghapus
+/// antrean dari memori terlebih dahulu (agar data tidak hilang jika `forward_batch` gagal).
+#[allow(clippy::type_complexity)]
+fn prepare_offline_buffer_for_m3(
+    state: &M2HttpState,
+) -> Option<(
+    GatewaySnapshot,
+    Vec<String>,
+    Vec<M3IngestEnvelope>,
+    Vec<M3IngestEnvelope>,
+)> {
+    let guard = state.snapshot.lock().unwrap();
     if guard.offline_buffer.is_empty() {
-        return Vec::new();
+        return None;
     }
     let buffered_items = guard.offline_buffer.clone();
+    let flushed_event_ids: Vec<String> = buffered_items
+        .iter()
+        .map(|b| b.raw.event_id.clone())
+        .collect();
     let (flushed_snap, outcomes) = flush_offline_buffer_pure(&guard);
-    *guard = flushed_snap;
 
     let from_outcomes: Vec<M3IngestEnvelope> = outcomes
         .into_iter()
@@ -346,11 +457,12 @@ fn drain_offline_buffer_for_m3(state: &M2HttpState) -> Vec<M3IngestEnvelope> {
         .collect();
 
     if !from_outcomes.is_empty() {
-        return from_outcomes;
+        let pending = from_outcomes.clone();
+        return Some((flushed_snap, flushed_event_ids, from_outcomes, pending));
     }
 
     // Jika item sudah tercatat di `m3_sink_records` saat pertama diterima, ambil envelope-nya dari riwayat
-    buffered_items
+    let pending: Vec<M3IngestEnvelope> = buffered_items
         .into_iter()
         .filter_map(|item| {
             guard
@@ -361,7 +473,32 @@ fn drain_offline_buffer_for_m3(state: &M2HttpState) -> Vec<M3IngestEnvelope> {
                 })
                 .cloned()
         })
-        .collect()
+        .collect();
+
+    Some((flushed_snap, flushed_event_ids, Vec::new(), pending))
+}
+
+/// Menghapus item yang sudah berhasil dikirim lewat `forward_batch` dari `offline_buffer` memori,
+/// tanpa menghapus item baru yang mungkin masuk bersamaan saat pengiriman berlangsung.
+fn commit_flushed_offline_buffer(
+    state: &M2HttpState,
+    flushed_snap: GatewaySnapshot,
+    flushed_event_ids: &[String],
+    new_envelopes: Vec<M3IngestEnvelope>,
+) {
+    let mut guard = state.snapshot.lock().unwrap();
+    guard
+        .offline_buffer
+        .retain(|item| !flushed_event_ids.contains(&item.raw.event_id));
+    guard.processed_events.extend(flushed_snap.processed_events);
+    for (dev_id, ts) in flushed_snap.last_sampling_time {
+        guard
+            .last_sampling_time
+            .entry(dev_id)
+            .and_modify(|cur| *cur = (*cur).max(ts))
+            .or_insert(ts);
+    }
+    guard.m3_sink_records.extend(new_envelopes);
 }
 
 #[cfg(test)]

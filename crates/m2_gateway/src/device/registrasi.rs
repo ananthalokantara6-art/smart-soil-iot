@@ -116,11 +116,14 @@ impl Registry {
         self.devices.len()
     }
 
-    /// Mengembalikan list terurut seluruh perangkat.
+    /// Mengembalikan list terurut seluruh perangkat (tanpa `mut`, menggunakan `BTreeMap`).
     pub fn daftar_semua(&self) -> Vec<Device> {
-        let mut list: Vec<Device> = self.devices.values().cloned().collect();
-        list.sort_by(|a, b| a.id.cmp(&b.id));
-        list
+        let terurut: std::collections::BTreeMap<&str, Device> = self
+            .devices
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        terurut.into_values().collect()
     }
 }
 

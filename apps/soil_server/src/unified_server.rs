@@ -8,6 +8,7 @@
 //! - **Modul 5 (`m5_expert`)**: Katalog Tanaman, Basis Pengetahuan Pakar (`/expert/*`), & Rekomendasi.
 //! - **Modul 6 (`m6_plugin`)**: Manajemen & eksekusi plugin analitik (`/api/v1/plugins/*`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,13 +20,17 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use m2_gateway::contracts::PlotMeta as M2PlotMeta;
+use m2_gateway::contracts::{PlotMeta as M2PlotMeta, RawReading as M2RawReading};
+use m2_gateway::device::Device as M2Device;
 use m2_gateway::http::{build_router as build_m2_router, DeviceProvisionHook, M2HttpState};
 use m2_gateway::m3_forwarder::{deterministic_uuid_from_slug, M3Forwarder};
 use m2_gateway::rbac::Role as M2Role;
-use m2_gateway::user::User as M2User;
+use m2_gateway::retry::enqueue_offline_with_attempts;
+use m2_gateway::user::{sinkron_perangkat_user_murni, User as M2User};
 use m3_platform::devices::DeviceMeta as M3DeviceMeta;
-use m3_platform::orm_store::UserRecord as M3UserRecord;
+use m3_platform::orm_store::{
+    OfflineBufferRecord as M3OfflineBufferRecord, UserRecord as M3UserRecord,
+};
 use m3_platform::plots::PlotMeta as M3PlotMeta;
 use m3_platform::{api as m3_api, OrmPlatform};
 use m4_analytics::analytics::forecast::SoilForecastReport;
@@ -50,35 +55,164 @@ struct OrmProvisionHook {
 
 #[async_trait]
 impl DeviceProvisionHook for OrmProvisionHook {
-    async fn on_device_provisioned(&self, device_id: &str, name: &str, plot: &M2PlotMeta) {
-        sync_m2_device_to_orm(&self.platform, self.catalog.as_ref(), device_id, name, plot).await;
+    async fn on_device_provisioned(
+        &self,
+        device_id: &str,
+        name: &str,
+        plot: &M2PlotMeta,
+    ) -> Result<(), String> {
+        sync_m2_device_to_orm(&self.platform, self.catalog.as_ref(), device_id, name, plot).await
     }
 
-    async fn on_interval_updated(&self, device_id: &str, interval_sec: u64) {
+    async fn on_device_deleted(&self, device_id: &str) -> Result<(), String> {
         let _ = self
+            .platform
+            .delete_device(device_id)
+            .await
+            .map_err(|e| format!("Gagal menghapus perangkat dari database: {e}"))?;
+        Ok(())
+    }
+
+    async fn on_interval_updated(&self, device_id: &str, interval_sec: u64) -> Result<(), String> {
+        let updated = self
             .platform
             .update_device_sampling_interval(device_id, interval_sec as i64)
-            .await;
+            .await
+            .map_err(|e| format!("Gagal menyimpan jeda kirim ke database: {e}"))?;
+        if !updated {
+            return Err(format!(
+                "Perangkat '{device_id}' tidak ditemukan di database"
+            ));
+        }
+        Ok(())
     }
 
-    async fn on_owner_updated(&self, device_id: &str, owner_username: &str) {
-        let _ = self
+    async fn on_owner_updated(&self, device_id: &str, owner_username: &str) -> Result<(), String> {
+        let updated = self
             .platform
             .update_device_owner(device_id, Some(owner_username))
-            .await;
+            .await
+            .map_err(|e| format!("Gagal menyimpan pemilik perangkat ke database: {e}"))?;
+        if !updated {
+            return Err(format!(
+                "Perangkat '{device_id}' tidak ditemukan di database"
+            ));
+        }
+        Ok(())
     }
 
-    async fn on_user_upserted(&self, username: &str, password: &str, role: &str) {
+    async fn on_user_upserted(
+        &self,
+        username: &str,
+        email: &str,
+        password: &str,
+        role: &str,
+        devices: &[String],
+    ) -> Result<(), String> {
         let rec = M3UserRecord {
             username: username.to_string(),
             user_id: username.to_string(),
-            email: format!("{username}@smartsoil.local"),
+            email: email.to_string(),
             password_hash: password.to_string(),
             role: role.to_string(),
-            devices: Vec::new(),
+            devices: devices.to_vec(),
             updated_at: Utc::now(),
         };
-        let _ = self.platform.upsert_user(rec).await;
+        self.platform
+            .upsert_user(rec)
+            .await
+            .map_err(|e| format!("Gagal menyimpan pengguna ke database: {e}"))
+    }
+
+    async fn on_user_deleted(&self, username: &str) -> Result<(), String> {
+        let _ = self
+            .platform
+            .delete_user(username)
+            .await
+            .map_err(|e| format!("Gagal menghapus pengguna dari database: {e}"))?;
+        Ok(())
+    }
+
+    async fn fetch_user_from_db(&self, username: &str) -> Result<Option<M2User>, String> {
+        let maybe_rec = self
+            .platform
+            .get_user(username)
+            .await
+            .map_err(|e| format!("Gagal membaca akun pengguna dari database: {e}"))?;
+        Ok(maybe_rec.map(|u| {
+            let role = match u.role.as_str() {
+                "Admin" => M2Role::Admin,
+                "Viewer" => M2Role::Viewer,
+                _ => M2Role::Operator,
+            };
+            M2User {
+                id: u.user_id,
+                username: u.username,
+                email: u.email,
+                password: Some(u.password_hash),
+                role,
+                perangkat: u.devices,
+            }
+        }))
+    }
+
+    async fn on_session_created(&self, token: &str, username: &str) -> Result<(), String> {
+        self.platform
+            .insert_session(token, username)
+            .await
+            .map_err(|e| format!("Gagal menyimpan sesi login ke database: {e}"))
+    }
+
+    async fn on_session_deleted(&self, token: &str) -> Result<(), String> {
+        let _ = self
+            .platform
+            .delete_session(token)
+            .await
+            .map_err(|e| format!("Gagal menghapus sesi login dari database: {e}"))?;
+        Ok(())
+    }
+
+    async fn on_processed_event_recorded(
+        &self,
+        event_id: &str,
+        device_id: &str,
+    ) -> Result<(), String> {
+        self.platform
+            .record_processed_event(event_id, device_id)
+            .await
+            .map_err(|e| format!("Gagal mencatat event_id ke database: {e}"))
+    }
+
+    async fn on_offline_buffer_enqueued(
+        &self,
+        raw: &M2RawReading,
+        protocol: &str,
+        retry_count: u32,
+    ) -> Result<(), String> {
+        let raw_json = serde_json::to_string(raw)
+            .map_err(|e| format!("Gagal serialisasi RawReading buffer: {e}"))?;
+        let rec = M3OfflineBufferRecord {
+            event_id: raw.event_id.clone(),
+            device_id: raw.device_id.clone(),
+            raw_json,
+            protocol: protocol.to_string(),
+            retry_count: retry_count as i32,
+            created_at: Utc::now(),
+        };
+        self.platform
+            .enqueue_offline_buffer(rec)
+            .await
+            .map_err(|e| format!("Gagal menyimpan antrean offline ke database: {e}"))
+    }
+
+    async fn on_offline_buffer_removed(&self, event_ids: &[String]) -> Result<(), String> {
+        for eid in event_ids {
+            self.platform
+                .remove_offline_buffer(eid)
+                .await
+                .map_err(|e| format!("Gagal menghapus antrean offline '{eid}' di database: {e}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -95,7 +229,7 @@ async fn sync_m2_device_to_orm(
     device_slug: &str,
     device_name: &str,
     plot: &M2PlotMeta,
-) {
+) -> Result<(), String> {
     let dev_uuid = DeviceId(parse_or_deterministic_uuid(device_slug));
     let plot_uuid = PlotId(parse_or_deterministic_uuid(&plot.plot_id));
     let plant_opt = {
@@ -113,10 +247,14 @@ async fn sync_m2_device_to_orm(
         area_ha: Some(f64::from(plot.area_ha)),
         plant: plant_opt.clone(),
     };
-    let _ = platform.register_plot(m3_plot).await;
-    let _ = platform
+    platform
+        .register_plot(m3_plot)
+        .await
+        .map_err(|e| format!("Gagal menyimpan petak lahan ke database: {e}"))?;
+    platform
         .register_plot_alias(&plot.plot_id, &plot_uuid)
-        .await;
+        .await
+        .map_err(|e| format!("Gagal menyimpan alias petak ke database: {e}"))?;
 
     let m3_dev = M3DeviceMeta {
         device_id: dev_uuid,
@@ -126,7 +264,10 @@ async fn sync_m2_device_to_orm(
         plot_id: Some(plot_uuid),
         plant: plant_opt.clone(),
     };
-    let _ = platform.register_device(m3_dev).await;
+    platform
+        .register_device(m3_dev)
+        .await
+        .map_err(|e| format!("Gagal menyimpan perangkat ke database: {e}"))?;
 
     if let Some(p) = plant_opt {
         let slug = plant_slug(&p);
@@ -134,6 +275,7 @@ async fn sync_m2_device_to_orm(
             let _ = catalog.assign_plot(plot_uuid, PlantId::new(slug)).await;
         }
     }
+    Ok(())
 }
 
 /// Membangun router lengkap Smart Soil IoT (M2 + M3 + M4 + M5 + M6) tanpa data sensor dummy.
@@ -153,69 +295,246 @@ pub async fn build_unified_router(
         .with_m3_forwarder(m3_forwarder)
         .with_provision_hook(Some(hook));
 
-    // Muat ulang interval sampling, pemilik perangkat, dan user tersimpan dari database (anti-reset).
-    if let Ok(intervals) = platform.list_device_sampling_intervals().await {
-        let mut snap = m2_state.snapshot.lock().unwrap();
-        for (dev_id, sec) in intervals {
-            if sec > 0 {
-                if let Ok(next_reg) = snap.registry.ubah_interval_murni(&dev_id, sec as u64) {
-                    snap.registry = next_reg;
-                }
-            }
-        }
-    }
-    if let Ok(owners) = platform.list_device_owners().await {
-        let mut snap = m2_state.snapshot.lock().unwrap();
-        for (dev_id, owner) in owners {
-            if let Ok(next_kep) = snap.kepemilikan.ubah_pemilik_murni(&dev_id, &owner) {
-                snap.kepemilikan = next_kep;
-            }
-        }
-    }
-    if let Ok(db_users) = platform.list_users().await {
-        let mut snap = m2_state.snapshot.lock().unwrap();
-        for u in db_users {
-            if !snap.users.iter().any(|existing| existing.username == u.username) {
-                let role = match u.role.as_str() {
-                    "Admin" => M2Role::Admin,
-                    "Viewer" => M2Role::Viewer,
-                    _ => M2Role::Operator,
-                };
-                snap.users.push(M2User {
-                    id: u.user_id,
-                    username: u.username,
-                    email: u.email,
-                    password: Some(u.password_hash),
-                    role,
-                    perangkat: u.devices,
-                });
+    // Muat ulang perangkat, interval sampling, pemilik, user, dan offline buffer dari database (anti-reset).
+    let db_plots: HashMap<PlotId, M3PlotMeta> = platform
+        .list_plots()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.plot_id, p))
+        .collect();
+    let db_devices = platform.list_devices().await.unwrap_or_default();
+    let existing_device_keys: std::collections::HashSet<String> = db_devices
+        .iter()
+        .map(|d| {
+            d.external_id
+                .clone()
+                .unwrap_or_else(|| d.device_id.to_string())
+                .to_lowercase()
+        })
+        .collect();
+    let db_intervals = platform
+        .list_device_sampling_intervals()
+        .await
+        .unwrap_or_default();
+    let db_owners = platform.list_device_owners().await.unwrap_or_default();
+    let owner_map: HashMap<String, String> = db_owners.iter().cloned().collect();
+    let db_users = platform.list_users().await.unwrap_or_default();
+    let db_buffer = platform.list_offline_buffer().await.unwrap_or_default();
+    let db_sessions = platform.list_sessions().await.unwrap_or_default();
+    let db_processed_events = platform.list_processed_events().await.unwrap_or_default();
+
+    // Ambil timestamp pembacaan terakhir tiap perangkat dari tabel `readings` untuk `last_sampling_time` (cek HTTP 429 lintas restart).
+    let mut db_last_sampling: Vec<(String, u64)> = Vec::new();
+    for dev in &db_devices {
+        if let Ok(Some(latest)) = platform.latest_for_device(&dev.device_id).await {
+            let key = dev
+                .external_id
+                .clone()
+                .unwrap_or_else(|| dev.device_id.to_string());
+            let ts_sec = latest.ts.timestamp().max(0) as u64;
+            if ts_sec > 0 {
+                db_last_sampling.push((key, ts_sec));
             }
         }
     }
 
-    // Sinkronkan metadata perangkat fisik awal (esp32-gambut-01) ke OrmPlatform dengan 0 pembacaan sensor.
-    let initial_devices: Vec<(String, String, M2PlotMeta)> = {
+    if !db_sessions.is_empty() {
+        let mut sess_guard = m2_state.sessions.lock().unwrap();
+        for (tok, usr) in db_sessions {
+            sess_guard.insert(tok, usr);
+        }
+    }
+
+    let existing_interval_keys: std::collections::HashSet<String> =
+        db_intervals.iter().map(|(k, _)| k.to_lowercase()).collect();
+    let existing_owner_keys: std::collections::HashSet<String> =
+        db_owners.iter().map(|(k, _)| k.to_lowercase()).collect();
+    let existing_user_keys: std::collections::HashSet<String> =
+        db_users.iter().map(|u| u.username.to_lowercase()).collect();
+
+    let mut clamped_intervals_to_persist: Vec<(String, i64)> = Vec::new();
+    {
+        let mut snap = m2_state.snapshot.lock().unwrap();
+
+        // 1. Muat ulang perangkat baru yang terdaftar di DB ke registry & kepemilikan.
+        for dev in db_devices {
+            let key = dev
+                .external_id
+                .clone()
+                .unwrap_or_else(|| dev.device_id.to_string());
+            if snap.registry.cari(&key).is_none() {
+                let m2_dev = M2Device::new(&key, &dev.name, "ESP32");
+                if let Ok(next_reg) = snap.registry.registrasi_murni(m2_dev) {
+                    snap.registry = next_reg;
+                }
+                let plot_info = dev.plot_id.and_then(|pid| db_plots.get(&pid));
+                let m2_plot = M2PlotMeta {
+                    plot_id: dev
+                        .plot_id
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| format!("PLOT-{key}")),
+                    name: plot_info
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| dev.name.clone()),
+                    latitude: -2.2083,
+                    longitude: 113.9167,
+                    area_ha: plot_info.and_then(|p| p.area_ha).unwrap_or(1.0) as f32,
+                    plant: dev
+                        .plant
+                        .clone()
+                        .or_else(|| plot_info.and_then(|p| p.plant.clone()))
+                        .unwrap_or_else(|| "nanas".to_string()),
+                };
+                let owner = owner_map
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| "admin_utama".to_string());
+                snap.kepemilikan = snap
+                    .kepemilikan
+                    .tetapkan_lengkap_murni(&key, &owner, m2_plot);
+            }
+        }
+
+        // 2. Muat ulang interval sampling tersimpan (minimal 10 detik sesuai siklus sensor Modul 1).
+        for (dev_id, sec) in db_intervals {
+            if sec > 0 {
+                let valid_sec = (sec as u64).max(10);
+                if (sec as u64) < 10 {
+                    clamped_intervals_to_persist.push((dev_id.clone(), 10));
+                }
+                if let Ok(next_reg) = snap.registry.ubah_interval_murni(&dev_id, valid_sec) {
+                    snap.registry = next_reg;
+                }
+            }
+        }
+
+        // 3. Muat ulang pemilik perangkat tersimpan.
+        for (dev_id, owner) in db_owners {
+            if let Ok(next_kep) = snap.kepemilikan.ubah_pemilik_murni(&dev_id, &owner) {
+                snap.kepemilikan = next_kep;
+            }
+        }
+
+        // 4. Muat ulang user tersimpan (timpa user seed bawaan jika sudah ada di DB).
+        for u in db_users {
+            let role = match u.role.as_str() {
+                "Admin" => M2Role::Admin,
+                "Viewer" => M2Role::Viewer,
+                _ => M2Role::Operator,
+            };
+            let rehydrated = M2User {
+                id: u.user_id,
+                username: u.username.clone(),
+                email: u.email,
+                password: Some(u.password_hash),
+                role,
+                perangkat: u.devices,
+            };
+            if let Some(existing) = snap
+                .users
+                .iter_mut()
+                .find(|x| x.username.eq_ignore_ascii_case(&u.username))
+            {
+                *existing = rehydrated;
+            } else {
+                snap.users.push(rehydrated);
+            }
+        }
+        snap.users = sinkron_perangkat_user_murni(&snap.users, &snap.kepemilikan);
+
+        // 5. Muat ulang antrean offline_buffer tersimpan.
+        for rec in db_buffer {
+            if let Ok(raw) = serde_json::from_str::<M2RawReading>(&rec.raw_json) {
+                let reason = format!("[{}] Dimuat ulang dari Offline Buffer DB", rec.protocol);
+                snap.offline_buffer = enqueue_offline_with_attempts(
+                    &snap.offline_buffer,
+                    raw,
+                    rec.retry_count.max(1) as u32,
+                    &reason,
+                );
+            }
+        }
+
+        // 6. Muat ulang `processed_events` (idempotensi event_id lintas restart) & `last_sampling_time` (dari tabel `readings`).
+        for eid in db_processed_events {
+            snap.processed_events.insert(eid);
+        }
+        for (dev_key, ts_sec) in db_last_sampling {
+            snap.last_sampling_time.insert(dev_key, ts_sec);
+        }
+    }
+
+    for (dev_id, clamped_sec) in clamped_intervals_to_persist {
+        let _ = platform
+            .update_device_sampling_interval(&dev_id, clamped_sec)
+            .await;
+    }
+
+    // Sinkronkan metadata perangkat awal & akun seed yang belum ada di database (tanpa menimpa data DB).
+    let (initial_devices, seed_users_to_sync) = {
         let snap = m2_state.snapshot.lock().unwrap();
-        snap.registry
+        let devs: Vec<(String, String, u64, Option<String>, M2PlotMeta)> = snap
+            .registry
             .daftar_semua()
             .into_iter()
             .filter_map(|d| {
+                let owner = snap.kepemilikan.pemilik(&d.id).cloned();
                 snap.kepemilikan
                     .plot_of(&d.id)
                     .cloned()
-                    .map(|p| (d.id, d.nama, p))
+                    .map(|p| (d.id, d.nama, d.sampling_interval_sec, owner, p))
             })
-            .collect()
+            .collect();
+        let users_missing: Vec<M2User> = snap
+            .users
+            .iter()
+            .filter(|u| !existing_user_keys.contains(&u.username.to_lowercase()))
+            .cloned()
+            .collect();
+        (devs, users_missing)
     };
-    for (dev_id, dev_name, plot_meta) in initial_devices {
-        sync_m2_device_to_orm(
-            &platform,
-            expert_catalog.as_ref(),
-            &dev_id,
-            &dev_name,
-            &plot_meta,
-        )
-        .await;
+    for (dev_id, dev_name, interval_sec, owner_opt, plot_meta) in initial_devices {
+        if !existing_device_keys.contains(&dev_id.to_lowercase()) {
+            if let Err(err) = sync_m2_device_to_orm(
+                &platform,
+                expert_catalog.as_ref(),
+                &dev_id,
+                &dev_name,
+                &plot_meta,
+            )
+            .await
+            {
+                eprintln!("Peringatan: gagal sinkronkan perangkat awal '{dev_id}' ke DB: {err}");
+            }
+        }
+        if !existing_interval_keys.contains(&dev_id.to_lowercase()) {
+            let _ = platform
+                .update_device_sampling_interval(&dev_id, interval_sec as i64)
+                .await;
+        }
+        if !existing_owner_keys.contains(&dev_id.to_lowercase()) {
+            if let Some(owner) = owner_opt.as_deref() {
+                let _ = platform.update_device_owner(&dev_id, Some(owner)).await;
+            }
+        }
+    }
+    for u in seed_users_to_sync {
+        let rec = M3UserRecord {
+            username: u.username.clone(),
+            user_id: u.id,
+            email: u.email,
+            password_hash: u.password.unwrap_or_default(),
+            role: format!("{:?}", u.role),
+            devices: u.perangkat,
+            updated_at: Utc::now(),
+        };
+        if let Err(err) = platform.upsert_user(rec).await {
+            eprintln!(
+                "Peringatan: gagal sinkronkan akun awal '{}' ke DB: {err}",
+                u.username
+            );
+        }
     }
 
     let expert_reco_router = Router::new()
@@ -278,7 +597,7 @@ pub fn resolve_database_url_from(
 
 /// Menyensor bagian password pada `DATABASE_URL` agar aman ditampilkan di log/terminal.
 pub fn mask_database_url(url: &str) -> String {
-    let Some((scheme_and_user, rest)) = url.split_once('@') else {
+    let Some((scheme_and_user, rest)) = url.rsplit_once('@') else {
         return url.to_string();
     };
     let Some((scheme, creds)) = scheme_and_user.split_once("://") else {
@@ -333,6 +652,10 @@ pub async fn run_unified_server() -> std::io::Result<()> {
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(8080);
 
+    let allow_in_memory = std::env::var("ALLOW_IN_MEMORY_DB")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false);
+
     let (platform, db_label) = match resolve_database_url() {
         Some(url) => {
             let orm = OrmPlatform::connect(&url)
@@ -341,14 +664,20 @@ pub async fn run_unified_server() -> std::io::Result<()> {
             let safe_label = mask_database_url(&url);
             (Arc::new(orm), safe_label)
         }
-        None => {
+        None if allow_in_memory => {
             let orm = OrmPlatform::open_in_memory()
                 .await
                 .expect("gagal menyiapkan database ORM");
             (
                 Arc::new(orm),
-                "SQLite ORM (bersih tanpa data sensor dummy)".to_string(),
+                "SQLite In-Memory (ALLOW_IN_MEMORY_DB=1, sementara)".to_string(),
             )
+        }
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "DATABASE_URL wajib diset agar seluruh data tersimpan ke PostgreSQL/Supabase! (Set ALLOW_IN_MEMORY_DB=1 jika sengaja ingin mode memori sementara)",
+            ));
         }
     };
 

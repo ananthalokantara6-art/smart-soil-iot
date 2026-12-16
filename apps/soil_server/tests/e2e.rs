@@ -211,6 +211,397 @@ async fn unified_web_server_has_zero_dummy_data_and_connects_m2_auth_to_m3() {
 }
 
 #[tokio::test]
+async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
+    use std::sync::Arc;
+
+    use m2_gateway::m3_forwarder::M3Forwarder;
+    use m3_platform::OrmPlatform;
+    use soil_server::unified_server::build_unified_router;
+
+    let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
+
+    // === SESI SERVER 1 ===
+    let saved_admin_token = {
+        // Forwarder sengaja diarahkan ke port mati (127.0.0.1:9) untuk menguji offline_buffer di DB
+        let mut dead_fwd = M3Forwarder::from_base_url("http://127.0.0.1:9", None).unwrap();
+        dead_fwd.max_attempts = 1;
+        dead_fwd.timeout_ms = 100;
+        let (_router1, state1) = build_unified_router(platform.clone(), Some(dead_fwd)).await;
+
+        // 1. Register mandiri (dengan huruf besar + email asli) -> password di-hash SHA-256 & email utuh
+        let reg_resp = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::register_handler(
+                axum::extract::State(state1.clone()),
+                axum::Json(m2_gateway::http_rbac::RegisterUserPayload {
+                    username: "BudiSantoso".to_string(),
+                    email: "budi.asli@gambut.id".to_string(),
+                    password: "PasswordKuat1".to_string(),
+                    role: Some("Petani".to_string()),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(reg_resp.status(), axum::http::StatusCode::CREATED);
+
+        let db_budi = platform.get_user("budisantoso").await.unwrap().unwrap();
+        assert_eq!(db_budi.email, "budi.asli@gambut.id");
+        assert!(db_budi.password_hash.starts_with("sha256:"));
+        assert_ne!(db_budi.password_hash, "PasswordKuat1");
+
+        // 2. Login Admin -> token UUID acak (bukan sess-1-admin_utama)
+        let login_resp = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state1.clone()),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "admin_utama".to_string(),
+                    password: "admin123".to_string(),
+                }),
+            )
+            .await,
+        );
+        let login_bytes = axum::body::to_bytes(login_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let login_body: m2_gateway::http_rbac::LoginResponse =
+            serde_json::from_slice(&login_bytes).unwrap();
+        let token = login_body.token.unwrap();
+        assert!(!token.contains("admin_utama"));
+
+        let mut admin_hdr = axum::http::HeaderMap::new();
+        admin_hdr.insert("Authorization", format!("Bearer {token}").parse().unwrap());
+
+        // 3. add_user_handler, update_user_role_handler, forgot_password_handler, delete_user_handler
+        let add_u = m2_gateway::http_rbac::add_user_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr.clone(),
+            axum::Json(m2_gateway::http_rbac::AddUserPayload {
+                username: "PenelitiSementara".to_string(),
+                email: Some("sementara@kampus.ac.id".to_string()),
+                password: "Sementara123".to_string(),
+                role: "Viewer".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(add_u.status(), axum::http::StatusCode::CREATED);
+        assert!(platform
+            .get_user("penelitisementara")
+            .await
+            .unwrap()
+            .is_some());
+
+        let del_u = m2_gateway::http_rbac::delete_user_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr.clone(),
+            axum::Json(m2_gateway::http_rbac::DeleteUserPayload {
+                username: "PenelitiSementara".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(del_u.status(), axum::http::StatusCode::OK);
+        assert!(platform
+            .get_user("penelitisementara")
+            .await
+            .unwrap()
+            .is_none());
+
+        let role_u = m2_gateway::http_rbac::update_user_role_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr.clone(),
+            axum::Json(m2_gateway::http_rbac::UpdateUserRolePayload {
+                username: "BudiSantoso".to_string(),
+                new_role: "Viewer".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(role_u.status(), axum::http::StatusCode::OK);
+
+        let reset_pw = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::forgot_password_handler(
+                axum::extract::State(state1.clone()),
+                axum::Json(m2_gateway::http_rbac::ForgotPasswordPayload {
+                    username: "BudiSantoso".to_string(),
+                    email: "budi.asli@gambut.id".to_string(),
+                    new_password: "PasswordBaru99".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(reset_pw.status(), axum::http::StatusCode::OK);
+
+        // 4. Ubah password seed user (petani_siti) untuk menguji DB menimpa seed saat restart
+        let reset_seed = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::forgot_password_handler(
+                axum::extract::State(state1.clone()),
+                axum::Json(m2_gateway::http_rbac::ForgotPasswordPayload {
+                    username: "petani_siti".to_string(),
+                    email: "petani.siti@smartsoil.id".to_string(),
+                    new_password: "SitiBaru88".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(reset_seed.status(), axum::http::StatusCode::OK);
+
+        // 5. Register device baru, ubah interval & pemilik, tambah device sementara lalu hapus
+        let reg_dev = m2_gateway::http_rbac::register_device_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr.clone(),
+            axum::Json(m2_gateway::http_rbac::RegisterDevicePayload {
+                device_id: "esp32-gambut-baru".to_string(),
+                nama: "Node Baru Kalteng".to_string(),
+                tipe: "ESP32".to_string(),
+                initial_interval_sec: Some(30),
+                owner_username: "BudiSantoso".to_string(),
+                plot_meta: m2_gateway::contracts::PlotMeta {
+                    plot_id: "PLOT-BARU-01".to_string(),
+                    name: "Petak Baru".to_string(),
+                    latitude: -2.2,
+                    longitude: 113.9,
+                    area_ha: 2.0,
+                    plant: "nanas".to_string(),
+                },
+            }),
+        )
+        .await;
+        assert_eq!(reg_dev.status(), axum::http::StatusCode::CREATED);
+
+        let upd_int = m2_gateway::http_rbac::update_interval_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr.clone(),
+            axum::Json(m2_gateway::http_rbac::UpdateIntervalPayload {
+                device_id: "esp32-gambut-01".to_string(),
+                interval_sec: 45,
+            }),
+        )
+        .await;
+        assert_eq!(upd_int.status(), axum::http::StatusCode::OK);
+
+        let reg_temp_dev = m2_gateway::http_rbac::register_device_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr.clone(),
+            axum::Json(m2_gateway::http_rbac::RegisterDevicePayload {
+                device_id: "esp32-hapus".to_string(),
+                nama: "Node Hapus".to_string(),
+                tipe: "ESP32".to_string(),
+                initial_interval_sec: Some(20),
+                owner_username: "petani_budi".to_string(),
+                plot_meta: m2_gateway::contracts::PlotMeta {
+                    plot_id: "PLOT-HAPUS".to_string(),
+                    name: "Petak Hapus".to_string(),
+                    latitude: -2.2,
+                    longitude: 113.9,
+                    area_ha: 1.0,
+                    plant: "nanas".to_string(),
+                },
+            }),
+        )
+        .await;
+        assert_eq!(reg_temp_dev.status(), axum::http::StatusCode::CREATED);
+
+        let del_dev = m2_gateway::http_rbac::delete_device_handler(
+            axum::extract::State(state1.clone()),
+            admin_hdr,
+            axum::Json(m2_gateway::http_rbac::DeleteDevicePayload {
+                device_id: "esp32-hapus".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(del_dev.status(), axum::http::StatusCode::OK);
+
+        // 6. Kirim snapshot saat M3 forwarder mati -> tersimpan ke tabel offline_buffer DB!
+        let snap_json = r#"{"type":"snapshot","cycle":7,"soil_moisture":{"status":"ok","raw":1410,"pct":62.0},"temperature":{"status":"ok","c":27.5},"npk":{"status":"ok","category_code":2,"category":"ideal","npk_pct":50.0},"ph":{"status":"ok","raw_12bit":1500,"adc_10bit":375,"value":4.2},"tds_ec":{"status":"ok","raw_12bit":900,"voltage":0.832,"ec_ms_cm":0.5,"tds_ppm":250.0,"temp_compensated":true}}"#;
+        let mut dev_hdr = axum::http::HeaderMap::new();
+        dev_hdr.insert("x-device-id", "esp32-gambut-baru".parse().unwrap());
+        let snap_resp = m2_gateway::http::post_m1_snapshot_handler(
+            axum::extract::State(state1),
+            dev_hdr,
+            axum::Json(serde_json::from_str(snap_json).unwrap()),
+        )
+        .await;
+        assert_eq!(snap_resp.status(), axum::http::StatusCode::ACCEPTED);
+        assert_eq!(platform.list_offline_buffer().await.unwrap().len(), 1);
+
+        // Simpan 1 processed_event & 1 pembacaan asli di `readings` untuk menguji rehydrate `processed_events` dan `last_sampling_time`
+        platform
+            .record_processed_event("evt-esp32-sudah-diproses-01", "esp32-gambut-01")
+            .await
+            .unwrap();
+        let dev01 = platform
+            .device_by_external("esp32-gambut-01")
+            .await
+            .unwrap()
+            .unwrap();
+        soil_contracts::ReadingSink::ingest(
+            platform.as_ref(),
+            soil_contracts::SoilReading {
+                device_id: dev01.device_id,
+                plot_id: dev01.plot_id.unwrap(),
+                ts: Utc::now(),
+                moisture_pct: 64.0,
+                temperature_c: 27.5,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
+                ph: 4.5,
+                ec_ms_cm: 0.5,
+                quality: soil_contracts::QualityFlag::Good,
+            },
+        )
+        .await
+        .unwrap();
+
+        token
+    };
+
+    // === SESI SERVER 2 (SIMULASI RESTART SERVER DARI DB YANG SAMA) ===
+    {
+        let (_router2, state2) = build_unified_router(platform.clone(), None).await;
+
+        // Perangkat baru termuat kembali, perangkat yang dihapus tidak muncul, interval & owner utuh
+        {
+            let snap = state2.snapshot.lock().unwrap();
+            assert!(snap.registry.cari("esp32-gambut-baru").is_some());
+            assert!(snap.registry.cari("esp32-hapus").is_none());
+            assert_eq!(
+                snap.registry
+                    .cari("esp32-gambut-01")
+                    .unwrap()
+                    .sampling_interval_sec,
+                45
+            );
+            assert_eq!(
+                snap.registry
+                    .cari("esp32-gambut-baru")
+                    .unwrap()
+                    .sampling_interval_sec,
+                30
+            );
+            assert_eq!(
+                snap.kepemilikan
+                    .pemilik("esp32-gambut-baru")
+                    .map(String::as_str),
+                Some("budisantoso")
+            );
+            assert_eq!(snap.offline_buffer.len(), 1);
+            assert!(snap
+                .processed_events
+                .contains("evt-esp32-sudah-diproses-01"));
+            assert!(snap.last_sampling_time.contains_key("esp32-gambut-01"));
+        }
+
+        // Token sesi admin dari Sesi Server 1 TETAP VALID setelah restart tanpa perlu login ulang!
+        let mut persisted_hdr = axum::http::HeaderMap::new();
+        persisted_hdr.insert(
+            "Authorization",
+            format!("Bearer {saved_admin_token}").parse().unwrap(),
+        );
+        let state_resp = m2_gateway::http_rbac::get_state_handler(
+            axum::extract::State(state2.clone()),
+            persisted_hdr.clone(),
+        )
+        .await;
+        assert_eq!(state_resp.status(), axum::http::StatusCode::OK);
+
+        // Saat logout dipanggil, token sesi ikut terhapus dari tabel `sessions` di DB
+        let _ = m2_gateway::http_rbac::logout_handler(
+            axum::extract::State(state2.clone()),
+            persisted_hdr.clone(),
+        )
+        .await;
+        assert!(!platform
+            .list_sessions()
+            .await
+            .unwrap()
+            .iter()
+            .any(|(tok, _)| tok == &saved_admin_token));
+
+        // Login case-insensitive ("BudiSantoso") dengan password hasil reset berhasil setelah restart!
+        let login_budi = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2.clone()),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "BudiSantoso".to_string(),
+                    password: "PasswordBaru99".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(login_budi.status(), axum::http::StatusCode::OK);
+
+        // Seed user (petani_siti) sudah tertimpa password barunya dari DB (password lama ditolak)
+        let login_siti_old = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2.clone()),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "petani_siti".to_string(),
+                    password: "siti123".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(
+            login_siti_old.status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+
+        let login_siti_new = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2.clone()),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "petani_siti".to_string(),
+                    password: "SitiBaru88".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(login_siti_new.status(), axum::http::StatusCode::OK);
+
+        // Bukti SELECT langsung ke DB saat login (tanpa restart server!):
+        // Akun yang dimasukkan langsung ke tabel SQL `users` langsung bisa login detik itu juga,
+        // dan jika dihapus langsung dari SQL `users`, login langsung ditolak 401.
+        platform
+            .upsert_user(m3_platform::orm_store::UserRecord {
+                username: "dosen_uji".to_string(),
+                user_id: "usr-dosen-uji".to_string(),
+                email: "dosen@kampus.ac.id".to_string(),
+                password_hash: m2_gateway::user::model::hash_password_murni("Dosen1234"),
+                role: "Viewer".to_string(),
+                devices: Vec::new(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let login_direct_db = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2.clone()),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "Dosen_Uji".to_string(),
+                    password: "Dosen1234".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(login_direct_db.status(), axum::http::StatusCode::OK);
+
+        platform.delete_user("dosen_uji").await.unwrap();
+        let login_deleted_db = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "dosen_uji".to_string(),
+                    password: "Dosen1234".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(
+            login_deleted_db.status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[tokio::test]
 async fn m4_reads_real_database_from_dotenv_database_url_and_reflects_db_changes() {
     use chrono::TimeZone;
     use m3_platform::OrmPlatform;

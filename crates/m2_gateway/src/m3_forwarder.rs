@@ -1,12 +1,5 @@
-//! Jembatan Integrasi HTTP Modul 2 -> Modul 3 (`m3_platform` / Database ORM).
-//!
-//! Arsitektur *Pure Core, Thin Async Shell*:
-//! - **Pure Core**: Pemetaan UUID deterministik RFC 4122, konversi & clamping rentang fisik
-//!   `SoilReading` agar lolos `validate_reading` M3 tanpa kehilangan `QualityFlag::Bad`,
-//!   serta parser URL & HTTP/1.1 response tanpa `mut`.
-//! - **Async Shell**: Pengiriman `POST /api/v1/readings` & `POST /api/v1/readings/batch`,
-//!   resolusi otomatis `external_id` (`esp32-gambut-01` <-> `ESP32-GAMBUT-01`) melalui
-//!   `GET /api/v1/devices` & `POST /api/v1/plots`, serta *exponential backoff retry* (`crate::retry`).
+//! m3_forwarder.rs mengirim SoilReading tadi lewat HTTP (POST /api/v1/readings) ke Modul 3.
+//! Kalau Modul 3 sedang gagal dihubungi, retry/mod.rs mengulang kirim dengan jeda makin lama (500 ms → 1000 ms → 2000 ms). Kalau tetap gagal, masuk ke offline_buffer dan otomatis dikirim ulang saat nyambung lagi (flush_offline_buffer_pure).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -422,18 +415,31 @@ impl M3Forwarder {
         ))
     }
 
+    fn build_wire_batch<'a>(
+        &'a self,
+        envelopes: &'a [M3IngestEnvelope],
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<M3WireSoilReading>, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let Some((first, rest)) = envelopes.split_first() else {
+                return Ok(Vec::new());
+            };
+            let (dev_uuid, plot_uuid) = self
+                .resolve_m3_ids(&first.reading.device_id, &first.plot_meta)
+                .await?;
+            let head = to_m3_wire_reading(&first.reading, &dev_uuid, &plot_uuid);
+            let tail = self.build_wire_batch(rest).await?;
+            Ok(std::iter::once(head).chain(tail).collect())
+        })
+    }
+
     /// Mengirim kumpulan [`M3IngestEnvelope`] hasil *upload-on-reconnect* ke `POST /api/v1/readings/batch`.
     pub async fn forward_batch(&self, envelopes: &[M3IngestEnvelope]) -> Result<usize, String> {
         if envelopes.is_empty() {
             return Ok(0);
         }
-        let mut wire_list = Vec::with_capacity(envelopes.len());
-        for env in envelopes {
-            let (dev_uuid, plot_uuid) = self
-                .resolve_m3_ids(&env.reading.device_id, &env.plot_meta)
-                .await?;
-            wire_list.push(to_m3_wire_reading(&env.reading, &dev_uuid, &plot_uuid));
-        }
+        let wire_list = self.build_wire_batch(envelopes).await?;
         let body = serde_json::to_string(&wire_list)
             .map_err(|e| format!("Gagal serialisasi batch SoilReading M3: {e}"))?;
         let (status, resp_body) = self
