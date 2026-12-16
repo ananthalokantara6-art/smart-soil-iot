@@ -1,5 +1,8 @@
 //! Implementasi `RuleRepository` di memori: basis aturan perlakuan per tanaman
 //! yang bisa ditulis pakar lewat dashboard, dengan versi otomatis dan riwayat.
+//!
+//! Dipakai untuk tes dan demo. Server utama (`soil_server`) memakai `OrmPlatform` M3
+//! yang menyimpan aturan di database Supabase, lewat trait `RuleRepository` yang sama.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -49,18 +52,28 @@ impl RuleRepository for InMemoryRuleRepository {
             .collect())
     }
 
-    async fn upsert_rule(&self, mut rule: TreatmentRule) -> Result<()> {
-        let mut guard = self
-            .history
-            .write()
-            .map_err(|_| ContractError::Storage("lock basis aturan rusak".into()))?;
-
-        let versions = guard.entry(rule.rule_id.clone()).or_default();
-        rule.version = format!("v{}", versions.len() + 1);
-        rule.updated_at = Utc::now();
-        versions.push(rule);
+    async fn upsert_rule(&self, rule: TreatmentRule) -> Result<()> {
+        push_version(
+            self.history
+                .write()
+                .map_err(|_| ContractError::Storage("lock basis aturan rusak".into()))?
+                .entry(rule.rule_id.clone())
+                .or_default(),
+            rule,
+        );
         Ok(())
     }
+}
+
+/// Menambah `rule` sebagai versi berikutnya di riwayat: `version` = `v<n+1>`,
+/// `updated_at` = sekarang. Nilai `rule` dari klien tidak diubah; dibentuk aturan baru
+/// dengan struct update syntax.
+fn push_version(versions: &mut Vec<TreatmentRule>, rule: TreatmentRule) {
+    versions.push(TreatmentRule {
+        version: format!("v{}", versions.len() + 1),
+        updated_at: Utc::now(),
+        ..rule
+    });
 }
 
 #[cfg(test)]

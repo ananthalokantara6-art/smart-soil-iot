@@ -1,17 +1,33 @@
 //! Katalog tanaman untuk dashboard pakar: "tambah tanaman" dan
 //! "filter nama tanaman yang ditanam".
+//!
+//! Ini implementasi `PlantCatalog` di memori, dipakai untuk tes dan demo. Server utama
+//! (`soil_server`) memakai `OrmPlatform` M3 yang menyimpan katalog di database Supabase,
+//! lewat trait `PlantCatalog` yang sama.
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::RwLock;
 
 use async_trait::async_trait;
 use soil_contracts::{ContractError, PlantCatalog, PlantId, PlantProfile, PlotId, Result};
 
+fn plants_lock_error<E>(_: E) -> ContractError {
+    ContractError::Storage("lock katalog tanaman rusak".into())
+}
+
+fn plots_lock_error<E>(_: E) -> ContractError {
+    ContractError::Storage("lock pemetaan petak rusak".into())
+}
+
 /// Implementasi `PlantCatalog` di memori. Menyimpan daftar tanaman yang didaftarkan
 /// pakar beserta pemetaan petak -> tanaman yang sedang ditanam di petak itu.
+///
+/// Tanaman disimpan di `BTreeMap` berkunci id, sehingga `list_plants` otomatis terurut
+/// tanpa perlu mengurutkan (dan memutasi) hasilnya.
 #[derive(Default)]
 pub struct InMemoryPlantCatalog {
-    plants: RwLock<HashMap<PlantId, PlantProfile>>,
+    plants: RwLock<BTreeMap<String, PlantProfile>>,
     plot_assignments: RwLock<HashMap<PlotId, PlantId>>,
 }
 
@@ -24,62 +40,57 @@ impl InMemoryPlantCatalog {
 #[async_trait]
 impl PlantCatalog for InMemoryPlantCatalog {
     async fn list_plants(&self) -> Result<Vec<PlantProfile>> {
-        let guard = self
+        Ok(self
             .plants
             .read()
-            .map_err(|_| ContractError::Storage("lock katalog tanaman rusak".into()))?;
-
-        let mut plants: Vec<PlantProfile> = guard.values().cloned().collect();
-        plants.sort_by(|a, b| a.plant_id.0.cmp(&b.plant_id.0));
-        Ok(plants)
+            .map_err(plants_lock_error)?
+            .values()
+            .cloned()
+            .collect())
     }
 
     async fn add_plant(&self, profile: PlantProfile) -> Result<()> {
-        let mut guard = self
+        match self
             .plants
             .write()
-            .map_err(|_| ContractError::Storage("lock katalog tanaman rusak".into()))?;
-
-        if guard.contains_key(&profile.plant_id) {
-            return Err(ContractError::Validation(format!(
+            .map_err(plants_lock_error)?
+            .entry(profile.plant_id.0.clone())
+        {
+            Entry::Occupied(_) => Err(ContractError::Validation(format!(
                 "tanaman '{}' sudah terdaftar",
                 profile.plant_id
+            ))),
+            Entry::Vacant(slot) => {
+                slot.insert(profile);
+                Ok(())
+            }
+        }
+    }
+
+    async fn assign_plot(&self, plot_id: PlotId, plant_id: PlantId) -> Result<()> {
+        let known = self
+            .plants
+            .read()
+            .map_err(plants_lock_error)?
+            .contains_key(&plant_id.0);
+        if !known {
+            return Err(ContractError::NotFound(format!(
+                "tanaman '{plant_id}' belum terdaftar di katalog"
             )));
         }
 
-        guard.insert(profile.plant_id.clone(), profile);
-        Ok(())
-    }
-    //assign plot
-    async fn assign_plot(&self, plot_id: PlotId, plant_id: PlantId) -> Result<()> {
-        {
-            let plants = self
-                .plants
-                .read()
-                .map_err(|_| ContractError::Storage("lock katalog tanaman rusak".into()))?;
-
-            if !plants.contains_key(&plant_id) {
-                return Err(ContractError::NotFound(format!(
-                    "tanaman '{plant_id}' belum terdaftar di katalog"
-                )));
-            }
-        }
-
-        let mut assignments = self
-            .plot_assignments
+        self.plot_assignments
             .write()
-            .map_err(|_| ContractError::Storage("lock pemetaan petak rusak".into()))?;
-        assignments.insert(plot_id, plant_id);
+            .map_err(plots_lock_error)?
+            .insert(plot_id, plant_id);
         Ok(())
     }
 
     async fn plots_by_plant(&self, plant_id: &PlantId) -> Result<Vec<PlotId>> {
-        let guard = self
+        Ok(self
             .plot_assignments
             .read()
-            .map_err(|_| ContractError::Storage("lock pemetaan petak rusak".into()))?;
-
-        Ok(guard
+            .map_err(plots_lock_error)?
             .iter()
             .filter(|(_, p)| *p == plant_id)
             .map(|(plot, _)| *plot)
@@ -108,6 +119,23 @@ mod tests {
         let plants = catalog.list_plants().await.unwrap();
         assert_eq!(plants.len(), 1);
         assert_eq!(plants[0].plant_id, PlantId::new("nanas"));
+    }
+
+    #[tokio::test]
+    async fn list_plants_is_sorted_by_id() {
+        let catalog = InMemoryPlantCatalog::new();
+        catalog.add_plant(profile("padi-gambut")).await.unwrap();
+        catalog.add_plant(profile("jagung")).await.unwrap();
+        catalog.add_plant(profile("nanas")).await.unwrap();
+
+        let ids: Vec<String> = catalog
+            .list_plants()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.plant_id.0)
+            .collect();
+        assert_eq!(ids, ["jagung", "nanas", "padi-gambut"]);
     }
 
     #[tokio::test]

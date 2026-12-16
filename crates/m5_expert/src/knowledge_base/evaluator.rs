@@ -1,7 +1,7 @@
-//! Mesin evaluasi yang membaca aturan pakar dari [`super::InMemoryRuleRepository`]
-//! (diisi lewat dashboard pakar M5), menggantikan `if/else` tetap di
-//! [`crate::BasicRuleEvaluator`] begitu pakar sudah mengisi aturan untuk tanaman
-//! tertentu.
+//! Mesin evaluasi yang membaca aturan pakar lewat trait `RuleRepository` (di server utama:
+//! database Supabase lewat `OrmPlatform` M3; di tes: [`super::InMemoryRuleRepository`]).
+//! Aturan pakar didahulukan; bila tidak ada yang cocok, dipakai aturan dasar
+//! [`crate::BasicRuleEvaluator`] dari `rules/basic_rules.json`.
 
 use std::sync::Arc;
 
@@ -42,16 +42,19 @@ fn recommendation_from_rule(
 ) -> Recommendation {
     let level = level_of(analysis, rule.condition.risk_kind);
 
-    let mut condition_line = format!(
-        "{}: risiko {:?} berstatus {:?} (ambang {:?})",
-        rule.rule_id, rule.condition.risk_kind, level, rule.condition.min_level
-    );
     let rationale = rule.rationale.trim();
-    if rationale.is_empty() {
-        condition_line.push('.');
-    } else {
-        condition_line.push_str(&format!(" -> {rationale}"));
-    }
+    let condition_line = format!(
+        "{}: risiko {:?} berstatus {:?} (ambang {:?}){}",
+        rule.rule_id,
+        rule.condition.risk_kind,
+        level,
+        rule.condition.min_level,
+        if rationale.is_empty() {
+            ".".to_string()
+        } else {
+            format!(" -> {rationale}")
+        }
+    );
 
     let explanation = vec![
         format!(
@@ -88,9 +91,9 @@ fn recommendation_from_rule(
     }
 }
 
-/// `RuleEvaluator` yang membaca aturan dari [`super::InMemoryRuleRepository`] (lewat
-/// trait `RuleRepository`) sebelum jatuh ke [`crate::BasicRuleEvaluator`] bila belum
-/// ada aturan yang cocok untuk tanaman/fase/kondisi tersebut.
+/// `RuleEvaluator` yang membaca aturan pakar lewat trait `RuleRepository` sebelum jatuh
+/// ke [`crate::BasicRuleEvaluator`] bila belum ada aturan yang cocok untuk
+/// tanaman/fase/kondisi tersebut.
 #[derive(Clone)]
 pub struct KnowledgeBaseRuleEvaluator {
     rules: Arc<dyn RuleRepository>,
@@ -120,7 +123,10 @@ impl RuleEvaluator for KnowledgeBaseRuleEvaluator {
             requires_contracts_major: 0,
         }
     }
-    //
+
+    /// Mengambil aturan pakar tanaman ini dari `RuleRepository` (I/O database, karena itu
+    /// `async` + `.await`), memilih yang cocok lewat `select_matching_rule`, atau jatuh
+    /// ke [`BasicRuleEvaluator`] bila tidak ada yang cocok.
     async fn evaluate(
         &self,
         plant: &PlantId,
@@ -293,15 +299,10 @@ mod tests {
         assert_eq!(rec.fired_rules[0].rule_id, "R-DRY-01");
     }
 
-    /// Pakar bisa menulis aturan berbasis `RiskKind::PhShift`/`EcAnomaly` walau M4
-    /// tidak pernah mengisi `RiskScore` untuk kind itu di `AnalysisResult::risks` --
-    /// selama M4 melaporkan lonjakannya lewat `AnalysisResult::anomalies` (deteksi
-    /// acid shock / stres salinitas). M5 tetap yang menentukan tanaman & fase mana
-    /// yang peduli pada kind risiko ini.
+    /// Aturan pH memakai `RiskScore::PhShift` yang dihitung M4. M5 hanya memilih
+    /// aturan berdasarkan tanaman/fase dan tidak mendeteksi anomali sendiri.
     #[tokio::test]
-    async fn evaluator_uses_ph_rule_triggered_by_m4_anomaly_not_risk_score() {
-        use soil_contracts::Anomaly;
-
+    async fn evaluator_uses_ph_rule_from_m4_risk_score() {
         let repo = Arc::new(InMemoryRuleRepository::new());
         repo.upsert_rule(TreatmentRule {
             rule_id: "R-NANAS-PH".into(),
@@ -322,11 +323,11 @@ mod tests {
         .unwrap();
 
         let mut data = analysis(RiskLevel::Low, RiskLevel::Low);
-        data.anomalies.push(Anomaly {
-            ts: data.window_to,
-            parameter: soil_contracts::Parameter::Ph,
-            description: "acid shock".into(),
-            severity: RiskLevel::Critical,
+        data.risks.push(RiskScore {
+            kind: RiskKind::PhShift,
+            score: 0.9,
+            level: RiskLevel::Critical,
+            confidence: Confidence::new(0.9),
         });
 
         let evaluator = KnowledgeBaseRuleEvaluator::new(repo);
