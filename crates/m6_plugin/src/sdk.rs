@@ -132,7 +132,10 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn guarded<T: Serialize>(body: impl FnOnce() -> Result<T>) -> *mut c_char {
+/// Runs `body` and encodes its result, or its panic, as an [`Envelope`]. Public only because
+/// [`export_plugin!`](crate::export_plugin) expands inside the plugin crate.
+#[doc(hidden)]
+pub fn guarded<T: Serialize>(body: impl FnOnce() -> Result<T>) -> *mut c_char {
     let envelope: Envelope<T> = match catch_unwind(AssertUnwindSafe(body)) {
         Ok(result) => result.into(),
         Err(panic) => Envelope::Err(format!("plugin panicked: {}", panic_message(&panic))),
@@ -144,7 +147,7 @@ fn guarded<T: Serialize>(body: impl FnOnce() -> Result<T>) -> *mut c_char {
         )
     });
     into_raw(text)
-} // !.Fix
+} // !.Fix.1
 
 fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     panic
@@ -169,17 +172,7 @@ pub fn ffi_describe(plugin: &dyn ExportedPlugin) -> *mut c_char {
             contracts_version: CONTRACTS_VERSION.to_string(),
         })
     })
-} // !.Fix
-
-/// Body of the generated `soil_plugin_init` symbol.
-pub fn ffi_init(plugin: &dyn ExportedPlugin) -> *mut c_char {
-    guarded(|| plugin.init())
-} // !.Fix
-
-/// Body of the generated `soil_plugin_shutdown` symbol.
-pub fn ffi_shutdown(plugin: &dyn ExportedPlugin) -> *mut c_char {
-    guarded(|| plugin.shutdown())
-} // !.Fix
+} // !.Fix.2
 
 /// Body of the generated `soil_plugin_call` symbol.
 ///
@@ -197,7 +190,7 @@ pub unsafe fn ffi_call(
         let input = unsafe { read_str(input) }?;
         plugin.invoke(method, input)
     })
-} // !.Fix
+} // !.Fix.5
 
 /// Body of the generated `soil_plugin_free` symbol.
 ///
@@ -209,7 +202,7 @@ pub unsafe fn ffi_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(unsafe { CString::from_raw(ptr) });
     }
-}
+} // !.Fix.6
 
 /// # Safety
 ///
@@ -258,13 +251,13 @@ macro_rules! export_plugin {
 
         #[no_mangle]
         pub extern "C" fn soil_plugin_init() -> *mut ::std::ffi::c_char {
-            $crate::sdk::ffi_init(__soil_plugin_instance())
-        }
+            $crate::sdk::guarded(|| __soil_plugin_instance().init())
+        } // !.Fix.3.Changed
 
         #[no_mangle]
         pub extern "C" fn soil_plugin_shutdown() -> *mut ::std::ffi::c_char {
-            $crate::sdk::ffi_shutdown(__soil_plugin_instance())
-        }
+            $crate::sdk::guarded(|| __soil_plugin_instance().shutdown())
+        } // !.Fix.4.Changed
 
         /// # Safety
         ///
@@ -315,7 +308,7 @@ mod tests {
                 panic!("no readings");
             }
             Err(ContractError::Internal("unused".into()))
-        } // !.Fix
+        } // !.Fix.7
     }
 
     fn window() -> ReadingWindow {
@@ -332,7 +325,7 @@ mod tests {
         let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
         unsafe { ffi_free(ptr) };
         text
-    } // !.Fix
+    } // !.Fix.8
 
     #[test]
     fn describe_reports_meta_and_capability() {

@@ -1,6 +1,7 @@
 //! `plugin.toml` manifest: metadata, library location and optional source for building.
 
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -156,12 +157,14 @@ impl ManifestFile {
     /// source crate's `target/release` directory.
     pub fn library_candidates(&self) -> Vec<PathBuf> {
         let file = self.manifest.library_file_name();
-        let mut candidates = vec![self.dir.join(&file)];
-        if let Some(source) = self.source_dir() {
-            candidates.push(source.join("target").join("release").join(&file));
-        }
-        candidates
-    } // !.Fix
+        let build_dir = self
+            .source_dir()
+            .map(|source| source.join("target").join("release"));
+        iter::once(self.dir.clone())
+            .chain(build_dir)
+            .map(|dir| dir.join(&file))
+            .collect()
+    } // !.Fix.10.Changed
 
     /// First existing library candidate.
     pub fn find_library(&self) -> Option<PathBuf> {
@@ -219,6 +222,21 @@ mod tests {
         };
         let candidates = file.library_candidates();
         assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].parent(), Some(Path::new("/plugins/demo")));
         assert!(candidates[1].starts_with("/plugins/demo/./target/release"));
+    }
+
+    #[test]
+    fn library_candidates_without_source_use_only_the_manifest_dir() {
+        let manifest = Manifest::parse(VALID).unwrap();
+        let file = ManifestFile {
+            manifest: Manifest {
+                source: None,
+                ..manifest
+            },
+            dir: PathBuf::from("/plugins/demo"),
+        };
+        let expected = file.dir.join(file.manifest.library_file_name());
+        assert_eq!(file.library_candidates(), [expected]);
     }
 }

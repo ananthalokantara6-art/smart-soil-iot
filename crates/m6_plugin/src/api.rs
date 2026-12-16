@@ -60,7 +60,7 @@ pub fn router_with_readings(
     readings: Option<Arc<dyn ReadingSource>>,
 ) -> Router {
     Router::new()
-        .route("/plugins", get(page))
+        .route("/plugins", get(Html(PAGE)))
         .route("/api/v1/plugins", get(overview))
         .route("/api/v1/plugins/scan", post(scan))
         .route("/api/v1/plugins/run", post(run))
@@ -115,10 +115,7 @@ async fn with_manager<T: Send + 'static>(
     .await
     .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
-
-async fn page() -> Html<&'static str> {
-    Html(PAGE)
-}
+// !.Fix.13.Changed
 
 /// Output of `GET /api/v1/plugins`.
 #[derive(Debug, Clone, Serialize)]
@@ -131,17 +128,18 @@ pub struct ApiOverview {
 }
 
 async fn overview(State(api): State<PluginApi>) -> ApiResult<ApiOverview> {
-    let guard = api.manager.read().map_err(|_| poisoned())?;
+    let stored_readings = api.readings.is_some();
+    let overview = with_manager(api.manager, |m| Ok(m.overview())).await?;
     Ok(Json(ApiOverview {
-        overview: guard.overview(),
-        stored_readings: api.readings.is_some(),
+        overview,
+        stored_readings,
     }))
-}
+} // !.Fix.14.Changed
 
 async fn scan(State(api): State<PluginApi>) -> ApiResult<serde_json::Value> {
     let report = with_manager(api.manager, |m| m.load_all()).await?;
     Ok(Json(json!(report)))
-}
+} // !.Fix.15
 
 async fn action(
     State(api): State<PluginApi>,
@@ -165,7 +163,7 @@ async fn action(
     Ok(Json(
         json!({ "ok": true, "version": result.map(|v| v.to_string()) }),
     ))
-}
+} // !.Fix.16
 
 async fn activate(
     State(api): State<PluginApi>,
@@ -221,8 +219,9 @@ impl<T> RunOutcome<T> {
 
 /// Input of `POST /api/v1/plugins/run/stored`.
 ///
-/// The range is `from..to` when both are given; otherwise it ends at `to` (default now) and
-/// spans `hours` (default [`DEFAULT_STORED_HOURS`]).
+/// The range is `from..to` when both are given. Without `from` it spans `hours` (default
+/// [`DEFAULT_STORED_HOURS`]) back from `to`. Without either it ends at the plot's latest
+/// reading, so recorded data stays usable while the sensors are offline.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StoredRunRequest {
     /// Plot whose readings are analysed.
@@ -240,8 +239,11 @@ pub struct StoredRunRequest {
 }
 
 impl StoredRunRequest {
-    fn range(&self, now: DateTime<Utc>) -> soil_contracts::Result<(DateTime<Utc>, DateTime<Utc>)> {
-        let to = self.to.unwrap_or(now);
+    fn range(
+        &self,
+        default_end: DateTime<Utc>,
+    ) -> soil_contracts::Result<(DateTime<Utc>, DateTime<Utc>)> {
+        let to = self.to.unwrap_or(default_end);
         let from = match (self.from, self.hours) {
             (Some(from), _) => from,
             (None, Some(hours)) if !(1..=MAX_STORED_HOURS).contains(&hours) => {
@@ -316,7 +318,15 @@ async fn run_stored(
             "no reading source is attached to the plugin manager".into(),
         )
     })?;
-    let (from, to) = request.range(Utc::now())?;
+    let now = Utc::now();
+    let default_end = match (request.from, request.to) {
+        (None, None) => readings
+            .latest(&request.plot_id)
+            .await?
+            .map_or(now, |reading| reading.ts.min(now)),
+        _ => now,
+    };
+    let (from, to) = request.range(default_end)?;
     let window = readings.window(&request.plot_id, from, to).await?;
     if window.readings.is_empty() {
         return Err(ContractError::NotFound(format!(
@@ -399,10 +409,18 @@ mod tests {
     }
 
     async fn store_with_readings(plot: PlotId, count: i64) -> Arc<InMemoryReadingStore> {
+        store_ending_at(plot, count, Utc::now()).await
+    }
+
+    async fn store_ending_at(
+        plot: PlotId,
+        count: i64,
+        end: DateTime<Utc>,
+    ) -> Arc<InMemoryReadingStore> {
         let store = Arc::new(InMemoryReadingStore::new());
         let mut generator = FakeSensorGenerator::new(7);
         let device = DeviceId::new();
-        let start = Utc::now() - Duration::minutes(count);
+        let start = end - Duration::minutes(count);
         for i in 0..count {
             store
                 .ingest(generator.reading(device, plot, start + Duration::minutes(i)))
@@ -550,6 +568,27 @@ mod tests {
         assert_eq!(response["source"]["plot_id"], json!(plot));
         assert_eq!(response["source"]["readings"], 30);
         assert_eq!(response["analyses"][0]["plugin"], "p.analyzer");
+    }
+
+    #[tokio::test]
+    async fn stored_run_counts_back_from_the_latest_reading() {
+        let root = TempDir::new("api-run-stored-offline");
+        let plot = PlotId::new();
+        let end = Utc::now() - Duration::hours(39);
+        let store = store_ending_at(plot, 120, end).await;
+        let latest = store.latest(&plot).await.unwrap().unwrap().ts;
+        let addr = serve(router_with_readings(manager(&root), Some(store))).await;
+
+        let request = stored_body(plot, json!({ "hours": 1 }));
+        let (status, body) = call(addr, "POST", "/api/v1/plugins/run/stored", &request).await;
+        assert_eq!(status, 200, "{body}");
+        let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(response["source"]["to"], json!(latest));
+        assert_eq!(response["source"]["readings"], 61);
+
+        let request = stored_body(plot, json!({ "hours": 1, "to": Utc::now() }));
+        let (status, _) = call(addr, "POST", "/api/v1/plugins/run/stored", &request).await;
+        assert_eq!(status, 404);
     }
 
     #[tokio::test]

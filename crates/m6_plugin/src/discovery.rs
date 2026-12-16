@@ -4,7 +4,7 @@
 //! - `<root>/<plugin>/plugin.toml` for a single version.
 //! - `<root>/<plugin>/<version>/plugin.toml` for side-by-side versions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -23,6 +23,8 @@ pub struct Rejection {
     /// Why it was rejected.
     pub reason: String,
 }
+
+type Inspected = std::result::Result<(Version, ManifestFile), Rejection>;
 
 /// Result of scanning a plugin root.
 #[derive(Debug, Clone, Default)]
@@ -55,81 +57,90 @@ impl Discovery {
             .map(|list| list.iter().map(|(v, _)| *v).collect())
             .unwrap_or_default()
     }
+
+    /// Returns this discovery with one inspected manifest added.
+    fn with(mut self, inspected: Inspected) -> Self {
+        match inspected {
+            Ok((version, file)) if self.find(&file.manifest.id, version).is_some() => {
+                self.rejected.push(Rejection {
+                    path: file.path(),
+                    id: Some(file.manifest.id.clone()),
+                    reason: format!("duplicate version {version} of plugin {}", file.manifest.id),
+                });
+            }
+            Ok((version, file)) => {
+                let list = self.plugins.entry(file.manifest.id.clone()).or_default();
+                list.push((version, file));
+                list.sort_by_key(|(v, _)| *v);
+            }
+            Err(rejection) => self.rejected.push(rejection),
+        }
+        self
+    }
 }
 
 /// Scans `root` and validates every manifest found.
 pub fn discover(root: &Path) -> Result<Discovery> {
-    let mut discovery = Discovery::default();
-    for dir in candidate_dirs(root)? {
-        match ManifestFile::read(&dir).and_then(|file| {
-            file.manifest.validate()?;
-            Ok(file)
-        }) {
-            Ok(file) => accept(&mut discovery, file),
-            Err(error) => discovery.rejected.push(Rejection {
-                id: ManifestFile::read(&dir).ok().map(|f| f.manifest.id),
-                path: dir.join(MANIFEST_FILE),
-                reason: error.to_string(),
-            }),
-        }
-    }
-    Ok(discovery)
-} // !.Fix
+    Ok(candidate_dirs(root)?
+        .iter()
+        .map(|dir| inspect(dir))
+        .fold(Discovery::default(), Discovery::with))
+} // !.Fix.11.Changed
 
-fn accept(discovery: &mut Discovery, file: ManifestFile) {
-    let Ok(version) = file.manifest.parsed_version() else {
-        return;
+fn inspect(dir: &Path) -> Inspected {
+    let reject = |id: Option<String>, error: ContractError| Rejection {
+        path: dir.join(MANIFEST_FILE),
+        id,
+        reason: error.to_string(),
     };
-    let list = discovery
-        .plugins
-        .entry(file.manifest.id.clone())
-        .or_default();
-    if list.iter().any(|(v, _)| *v == version) {
-        discovery.rejected.push(Rejection {
-            path: file.path(),
-            id: Some(file.manifest.id.clone()),
-            reason: format!("duplicate version {version} of plugin {}", file.manifest.id),
-        });
-        return;
-    }
-    list.push((version, file));
-    list.sort_by_key(|(v, _)| *v);
+    let file = ManifestFile::read(dir).map_err(|error| reject(None, error))?;
+    let version = file
+        .manifest
+        .validate()
+        .and_then(|()| file.manifest.parsed_version())
+        .map_err(|error| reject(Some(file.manifest.id.clone()), error))?;
+    Ok((version, file))
 }
 
-fn candidate_dirs(root: &Path) -> Result<Vec<PathBuf>> {
-    let mut dirs = Vec::new();
-    for plugin_dir in sub_dirs(root)? {
-        if plugin_dir.join(MANIFEST_FILE).is_file() {
-            dirs.push(plugin_dir);
-            continue;
-        }
-        for version_dir in sub_dirs(&plugin_dir)? {
-            if version_dir.join(MANIFEST_FILE).is_file() {
-                dirs.push(version_dir);
-            }
-        }
+fn candidate_dirs(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let found: Vec<Vec<PathBuf>> = sub_dirs(root)?
+        .into_iter()
+        .map(manifest_dirs)
+        .collect::<Result<_>>()?;
+    Ok(found.into_iter().flatten().collect())
+}
+
+fn manifest_dirs(plugin_dir: PathBuf) -> Result<Vec<PathBuf>> {
+    if has_manifest(&plugin_dir) {
+        Ok(vec![plugin_dir])
+    } else {
+        Ok(sub_dirs(&plugin_dir)?
+            .into_iter()
+            .filter(|dir| has_manifest(dir))
+            .collect())
     }
-    dirs.sort();
-    Ok(dirs)
+}
+
+fn has_manifest(dir: &Path) -> bool {
+    dir.join(MANIFEST_FILE).is_file()
 }
 
 fn sub_dirs(dir: &Path) -> Result<Vec<PathBuf>> {
     let entries = std::fs::read_dir(dir).map_err(|error| {
         ContractError::Storage(format!("cannot read {}: {error}", dir.display()))
     })?;
-    let mut dirs = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let hidden_or_build = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with('.') || n == "target" || n == "src");
-        if path.is_dir() && !hidden_or_build {
-            dirs.push(path);
-        }
-    }
-    Ok(dirs)
-} // !.Fix
+    Ok(entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && !is_hidden_or_build(path))
+        .collect())
+} // !.Fix.12.Changed
+
+fn is_hidden_or_build(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('.') || name == "target" || name == "src")
+}
 
 #[cfg(test)]
 mod tests {
@@ -179,6 +190,17 @@ mod tests {
             .rejected
             .iter()
             .any(|r| r.id.as_deref() == Some("a.old")));
+    }
+
+    #[test]
+    fn skips_files_hidden_and_build_directories() {
+        let root = TempDir::new("sub-dirs");
+        for dir in ["plugin", ".git", "target", "src"] {
+            root.write(&format!("{dir}/plugin.toml"), &manifest("a.b", "1.0.0"));
+        }
+        root.write("readme.txt", "not a directory");
+
+        assert_eq!(sub_dirs(root.path()).unwrap(), [root.path().join("plugin")]);
     }
 
     #[test]

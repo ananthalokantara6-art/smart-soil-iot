@@ -155,7 +155,7 @@ pub async fn build_unified_router(
             rules: expert_rules.clone(),
         });
     let expert_router =
-        m5_expert::api::router(expert_catalog, expert_rules.clone()).merge(expert_reco_router);
+        m5_expert::api::router(expert_catalog, expert_rules).merge(expert_reco_router);
 
     let m4_extra_routes = Router::new()
         .route(
@@ -171,7 +171,7 @@ pub async fn build_unified_router(
         )
         .with_state(platform.clone());
 
-    let plugin_routes = plugin_router(platform.clone(), expert_rules).await;
+    let plugin_routes = plugin_router(platform.clone()).await;
 
     let app = m3_api::router_with_analyzer(platform, None, Some(Arc::new(ThresholdAnalyzer)))
         .merge(build_m2_router(m2_state.clone()))
@@ -733,9 +733,8 @@ async fn seed_expert_knowledge(catalog: &dyn PlantCatalog, rules: &dyn RuleRepos
 
 /// M6 plugin routes (`/api/v1/plugins/*`) backed by plugins loaded at runtime from the plugin
 /// directory (`M6_PLUGIN_DIR`, else the `m6_plugin` default). Stored-reading runs read the M3
-/// platform through [`ReadingSource`]; the M5 knowledge-base evaluator is installed as a static
-/// plugin so runs still produce recommendations.
-async fn plugin_router(platform: Arc<OrmPlatform>, rules: Arc<dyn RuleRepository>) -> Router {
+/// platform through [`ReadingSource`].
+async fn plugin_router(platform: Arc<OrmPlatform>) -> Router {
     let root = PluginRoot::resolve(None);
     if let Some(reason) = &root.fallback_reason {
         println!("Plugin M6         : fallback ({reason})");
@@ -745,9 +744,6 @@ async fn plugin_router(platform: Arc<OrmPlatform>, rules: Arc<dyn RuleRepository
             root,
             NativeLoader::with_source_builds(SourceBuilder::default()),
         )?;
-        manager
-            .registry_mut()
-            .install(&KnowledgeBaseRuleEvaluator::new(rules))?;
         let report = manager.load_all()?;
         Ok::<_, ContractError>((manager, report))
     })

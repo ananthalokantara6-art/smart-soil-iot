@@ -21,28 +21,25 @@ impl FromStr for Version {
     type Err = ContractError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || {
-            ContractError::Validation(format!(
+        let numbers: Option<Vec<u64>> = text.trim().split('.').map(number).collect();
+        match numbers.as_deref() {
+            Some(&[major, minor, patch]) => Ok(Version {
+                major,
+                minor,
+                patch,
+            }),
+            _ => Err(ContractError::Validation(format!(
                 "invalid version {text:?}, expected MAJOR.MINOR.PATCH"
-            ))
-        };
-        let mut parts = text.trim().split('.');
-        let mut next = || -> Result<u64, ContractError> {
-            let part = parts.next().ok_or_else(invalid)?;
-            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(invalid());
-            }
-            part.parse().map_err(|_| invalid())
-        }; // !.fix
-        let version = Version {
-            major: next()?,
-            minor: next()?,
-            patch: next()?,
-        };
-        if parts.next().is_some() {
-            return Err(invalid());
+            ))),
         }
-        Ok(version)
+    } // !.fix.9.Changed
+}
+
+fn number(part: &str) -> Option<u64> {
+    if part.bytes().all(|b| b.is_ascii_digit()) {
+        part.parse().ok()
+    } else {
+        None
     }
 }
 
@@ -80,7 +77,9 @@ mod tests {
 
     #[test]
     fn rejects_malformed() {
-        for text in ["", "1", "1.2", "1.2.3.4", "1.x.3", "-1.0.0", "1..0"] {
+        for text in [
+            "", "1", "1.2", "1.2.3.4", "1.x.3", "-1.0.0", "+1.0.0", "1..0",
+        ] {
             assert!(text.parse::<Version>().is_err(), "{text}");
         }
     }

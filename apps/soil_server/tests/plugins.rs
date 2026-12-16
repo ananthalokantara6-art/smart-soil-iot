@@ -40,9 +40,7 @@ async fn plugin_routes_are_served_by_m6() {
     assert_eq!(overview["root"], dir.display().to_string());
     assert_eq!(overview["root_source"], "environment");
     assert_eq!(overview["stored_readings"], true);
-    let plugins = overview["plugins"].as_array().unwrap();
-    assert_eq!(plugins.len(), 1, "{plugins:?}");
-    assert_eq!(plugins[0]["origin"]["type"], "static");
+    assert_eq!(overview["plugins"], serde_json::json!([]));
 
     let body = serde_json::json!({
         "plot_id": uuid::Uuid::new_v4(),
