@@ -11,11 +11,17 @@ pub enum SoilError {
 
     #[error("perhitungan gagal: {0}")]
     ComputationError(String),
+
+    #[error("gagal membaca sumber data: {0}")]
+    DataSourceError(String),
 }
 
 impl From<SoilError> for ContractError {
     fn from(err: SoilError) -> Self {
-        ContractError::Validation(err.to_string())
+        match err {
+            SoilError::DataSourceError(msg) => ContractError::Storage(msg),
+            other => ContractError::Validation(other.to_string()),
+        }
     }
 }
 

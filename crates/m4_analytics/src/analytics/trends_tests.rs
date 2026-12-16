@@ -241,3 +241,59 @@ fn evaluate_trend_with_respects_custom_thresholds() {
     let custom_trend = evaluate_trend_with(Parameter::Moisture, &points, conf, &sensitive).unwrap();
     assert_eq!(custom_trend.direction, TrendDirection::Rising);
 }
+
+#[test]
+fn evaluate_multi_parameter_trends_handles_unordered_and_non_finite_samples() {
+    let start = t0();
+    let plot_id = PlotId::new();
+    let device_id = DeviceId::new();
+    let window = ReadingWindow {
+        plot_id,
+        from: start,
+        to: start + Duration::hours(2),
+        readings: vec![
+            SoilReading {
+                device_id,
+                plot_id,
+                ts: start + Duration::hours(2),
+                moisture_pct: 50.0,
+                temperature_c: 26.0,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
+                ph: 4.5,
+                ec_ms_cm: 0.6,
+                quality: QualityFlag::Good,
+            },
+            SoilReading {
+                device_id,
+                plot_id,
+                ts: start + Duration::hours(1),
+                moisture_pct: f32::NAN,
+                temperature_c: 26.0,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
+                ph: 4.5,
+                ec_ms_cm: 0.6,
+                quality: QualityFlag::Good,
+            },
+            SoilReading {
+                device_id,
+                plot_id,
+                ts: start,
+                moisture_pct: 60.0,
+                temperature_c: 26.0,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
+                ph: 4.5,
+                ec_ms_cm: 0.6,
+                quality: QualityFlag::Good,
+            },
+        ],
+    };
+
+    let trends =
+        evaluate_multi_parameter_trends(&window, &[Parameter::Moisture], Confidence::new(1.0));
+    assert_eq!(trends.len(), 1);
+    assert_eq!(trends[0].direction, TrendDirection::Falling);
+    assert!(approx_eq(trends[0].slope_per_hour, -5.0));
+}

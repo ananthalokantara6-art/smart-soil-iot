@@ -33,18 +33,19 @@ use m3_platform::orm_store::{
 };
 use m3_platform::plots::PlotMeta as M3PlotMeta;
 use m3_platform::{api as m3_api, OrmPlatform};
-use m4_analytics::analytics::forecast::{forecast_soil, SoilForecastReport};
+use m4_analytics::analytics::forecast::SoilForecastReport;
 use m4_analytics::analytics::sqi::SqiCategory;
-use m4_analytics::decision::{
-    prescribe, AmendmentAction, AmendmentConfig, DecisionConfig, Prescription,
+use m4_analytics::decision::{AmendmentAction, AmendmentConfig, DecisionConfig, Prescription};
+use m4_analytics::{
+    analyze_from_source, forecast_from_source, prescribe_from_source, ThresholdAnalyzer,
 };
-use m4_analytics::ThresholdAnalyzer;
 use m5_expert::knowledge_base::KnowledgeBaseRuleEvaluator;
 use m6_plugin::{NativeLoader, PluginManager, PluginRoot, SourceBuilder};
 use soil_contracts::{
-    Analyzer, ContractError, DeviceId, GrowthStage, Parameter, PlantCatalog, PlantId, PlantProfile,
-    PlotId, Priority, Provenance, ReadingSource, Recommendation, RiskKind, RiskLevel, RiskScore,
-    RuleCondition, RuleEvaluator, RuleRepository, TreatmentRule, TrendDirection, UserId,
+    AnalysisResult, Analyzer, ContractError, DeviceId, GrowthStage, Parameter, PlantCatalog,
+    PlantId, PlantProfile, PlotId, Priority, Provenance, ReadingSource, Recommendation, RiskKind,
+    RiskLevel, RiskScore, RuleCondition, RuleEvaluator, RuleRepository, TreatmentRule,
+    TrendDirection, UserId,
 };
 
 struct OrmProvisionHook {
@@ -498,16 +499,73 @@ pub async fn build_unified_router(
     (app, m2_state)
 }
 
-/// Menyembunyikan kredensial/password dari `DATABASE_URL` sebelum ditampilkan ke log terminal.
-fn redact_database_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return "<redacted-db-url>".to_string();
-    };
-    let Some((userinfo, host_and_path)) = rest.rsplit_once('@') else {
+/// Membaca nilai `DATABASE_URL` dari environment variable proses, atau fallback ke berkas `.env`.
+pub fn resolve_database_url_from(
+    env_value: Option<String>,
+    dotenv_path: &std::path::Path,
+) -> Option<String> {
+    if let Some(url) = env_value.filter(|s| !s.trim().is_empty()) {
+        return Some(url.trim().to_string());
+    }
+    let raw = std::fs::read_to_string(dotenv_path).ok()?;
+    raw.lines().find_map(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return None;
+        }
+        let (key, val) = trimmed.split_once('=')?;
+        if key.trim() != "DATABASE_URL" {
+            return None;
+        }
+        let cleaned = val.trim().trim_matches('"').trim_matches('\'').trim();
+        (!cleaned.is_empty()).then(|| cleaned.to_string())
+    })
+}
+
+/// Menyensor bagian password pada `DATABASE_URL` agar aman ditampilkan di log/terminal.
+pub fn mask_database_url(url: &str) -> String {
+    let Some((scheme_and_user, rest)) = url.rsplit_once('@') else {
         return url.to_string();
     };
-    let user = userinfo.split_once(':').map(|(u, _)| u).unwrap_or(userinfo);
-    format!("{scheme}://{user}:***@{host_and_path}")
+    let Some((scheme, creds)) = scheme_and_user.split_once("://") else {
+        return format!("***@{rest}");
+    };
+    let user = creds.split(':').next().unwrap_or("***");
+    format!("{scheme}://{user}:***@{rest}")
+}
+
+/// Membaca `DATABASE_URL` dari environment proses atau berkas `.env` di direktori aktif.
+pub fn resolve_database_url() -> Option<String> {
+    resolve_database_url_from(
+        std::env::var("DATABASE_URL").ok(),
+        std::path::Path::new(".env"),
+    )
+}
+
+/// Membuka koneksi `OrmPlatform` (SeaORM PostgreSQL/SQLite) dari `DATABASE_URL` (env / `.env`)
+/// lalu langsung mengalirkan datanya ke seluruh pilar M4 (`analyze_from_source`,
+/// `forecast_from_source`, `prescribe_from_source`) melalui trait `ReadingSource`.
+pub async fn verify_m4_with_database_url(
+    database_url: &str,
+    plot_id: &PlotId,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> std::result::Result<(AnalysisResult, SoilForecastReport, Prescription), ContractError> {
+    let platform = OrmPlatform::connect(database_url).await?;
+    let analysis = analyze_from_source(&platform, plot_id, from, to)
+        .await
+        .map_err(ContractError::from)?;
+    let forecast = forecast_from_source(&platform, plot_id, from, to)
+        .await
+        .map_err(ContractError::from)?;
+    let cfg = DecisionConfig {
+        amendment: AmendmentConfig::peatland(),
+        ..Default::default()
+    };
+    let prescription = prescribe_from_source(&platform, plot_id, from, to, &cfg)
+        .await
+        .map_err(ContractError::from)?;
+    Ok((analysis, forecast, prescription))
 }
 
 /// Menjalankan server utama bersama (Web Dashboard di `:3000` & Endpoint ESP32 M1 di `:8080`).
@@ -525,14 +583,15 @@ pub async fn run_unified_server() -> std::io::Result<()> {
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
 
-    let (platform, db_label) = match std::env::var("DATABASE_URL") {
-        Ok(url) if !url.trim().is_empty() => {
+    let (platform, db_label) = match resolve_database_url() {
+        Some(url) => {
             let orm = OrmPlatform::connect(&url)
                 .await
                 .expect("gagal terhubung ke DATABASE_URL");
-            (Arc::new(orm), redact_database_url(&url))
+            let safe_label = mask_database_url(&url);
+            (Arc::new(orm), safe_label)
         }
-        _ if allow_in_memory => {
+        None if allow_in_memory => {
             let orm = OrmPlatform::open_in_memory()
                 .await
                 .expect("gagal menyiapkan database ORM");
@@ -775,14 +834,12 @@ async fn forecast_plot(
     Query(q): Query<RangeQuery>,
 ) -> Result<Json<ForecastReportDto>, StatusCode> {
     let (from, to) = resolve_range(&q);
-    let window = platform.window(&plot_id, from, to).await.map_err(|err| {
-        eprintln!("[forecast_plot] gagal membaca window {plot_id}: {err}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    let report = forecast_soil(&window).map_err(|err| {
-        eprintln!("[forecast_plot] gagal menghitung prakiraan {plot_id}: {err}");
-        StatusCode::BAD_REQUEST
-    })?;
+    let report = forecast_from_source(platform.as_ref(), &plot_id, from, to)
+        .await
+        .map_err(|err| {
+            eprintln!("[forecast_plot] gagal menghitung prakiraan {plot_id}: {err}");
+            StatusCode::BAD_REQUEST
+        })?;
     Ok(Json(ForecastReportDto::from(report)))
 }
 
@@ -809,18 +866,16 @@ async fn prescription_plot(
     Query(q): Query<RangeQuery>,
 ) -> Result<Json<PrescriptionDto>, StatusCode> {
     let (from, to) = resolve_range(&q);
-    let window = platform.window(&plot_id, from, to).await.map_err(|err| {
-        eprintln!("[prescription_plot] gagal membaca window {plot_id}: {err}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
     let cfg = DecisionConfig {
         amendment: AmendmentConfig::peatland(),
         ..Default::default()
     };
-    let rx = prescribe(&window, &cfg).map_err(|err| {
-        eprintln!("[prescription_plot] gagal menghitung preskripsi {plot_id}: {err}");
-        StatusCode::BAD_REQUEST
-    })?;
+    let rx = prescribe_from_source(platform.as_ref(), &plot_id, from, to, &cfg)
+        .await
+        .map_err(|err| {
+            eprintln!("[prescription_plot] gagal menghitung preskripsi {plot_id}: {err}");
+            StatusCode::BAD_REQUEST
+        })?;
     Ok(Json(prescription_to_dto(rx)))
 }
 

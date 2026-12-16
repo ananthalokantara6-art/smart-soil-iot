@@ -65,23 +65,19 @@ pub fn simple_moving_average(window_size: usize) -> impl Fn(&[f64]) -> Vec<Optio
     }
 }
 
-/// Menghitung satu nilai EMA pada akhir potongan prefiks tanpa state mutable.
-fn ema_prefix(slice: &[f64], alpha: f64) -> Option<f64> {
-    slice.iter().copied().fold(None, |previous, value| {
-        let next = match previous {
-            None => value,
-            Some(prev) => alpha * value + (1.0 - alpha) * prev,
-        };
-        Some(next)
-    })
+/// Satu langkah *unfold* murni EMA: memadukan sampel berikutnya dengan nilai EMA sebelumnya.
+fn ema_step(prev: f64, rest: &[f64], alpha: f64) -> Option<(f64, &[f64])> {
+    let (&head, tail) = rest.split_first()?;
+    Some((alpha * head + (1.0 - alpha) * prev, tail))
 }
 
-/// Membuat closure *exponential moving average* (EMA) dengan faktor `alpha`.
+/// Membuat closure *exponential moving average* (EMA) dengan faktor `alpha` dalam waktu O(n)
+/// murni tanpa variabel `mut` menggunakan `std::iter::successors`.
 ///
 /// Referensi rumus: Hyndman & Athanasopoulos (2021), *Forecasting: Principles and Practice*
-/// (3rd ed., Bab 8 *Simple Exponential Smoothing*): EMA dimulai dari sampel pertama, lalu
-/// diperbarui secara rekursif dengan `ema_t = alpha * x_t + (1 - alpha) * ema_(t-1)`. Nilai
-/// `alpha` yang valid berada pada rentang `0.0..=1.0`; faktor di luar rentang menghasilkan
+/// (3rd ed., Bab 8 *Simple Exponential Smoothing*, §8.1 Pers. 8.1): EMA dimulai dari sampel
+/// pertama, lalu diperbarui secara rekursif dengan `ema_t = alpha * x_t + (1 - alpha) * ema_(t-1)`.
+/// Nilai `alpha` yang valid berada pada rentang `0.0..=1.0`; faktor di luar rentang menghasilkan
 /// `None` untuk setiap posisi. Input kosong menghasilkan output kosong.
 /// Closure tidak memutasi input dan dapat digunakan ulang.
 pub fn exponential_moving_average(alpha: f64) -> impl Fn(&[f64]) -> Vec<Option<f64>> {
@@ -89,11 +85,15 @@ pub fn exponential_moving_average(alpha: f64) -> impl Fn(&[f64]) -> Vec<Option<f
         if !(0.0..=1.0).contains(&alpha) {
             return values.iter().map(|_| None).collect();
         }
+        let Some((&first, rest)) = values.split_first() else {
+            return Vec::new();
+        };
 
-        // Setiap prefiks direduksi tanpa state mutable; biaya O(n²).
-        (1..=values.len())
-            .map(|end| ema_prefix(&values[..end], alpha))
-            .collect()
+        std::iter::successors(Some((first, rest)), |&(prev, remaining)| {
+            ema_step(prev, remaining, alpha)
+        })
+        .map(|(ema, _)| Some(ema))
+        .collect()
     }
 }
 

@@ -123,3 +123,16 @@ fn suspect_readings_lower_prescription_confidence() {
     assert!(p_suspect.confidence.value() < p_good.confidence.value());
     assert!((p_suspect.confidence.value() - (2.0 / 30.0)).abs() < 1e-6);
 }
+
+#[test]
+fn prescribe_ignores_non_finite_readings() {
+    let w = window(&[
+        (40.0, 5.0, QualityFlag::Good),
+        (f32::NAN, f32::INFINITY, QualityFlag::Good),
+        (38.0, 5.2, QualityFlag::Good),
+    ]);
+    let rx = prescribe(&w, &DecisionConfig::default()).unwrap();
+    assert_eq!(rx.sample_count, 2);
+    assert!((rx.current_moisture_pct - 38.0).abs() < 1e-5);
+    assert!((rx.mean_ph - 5.1).abs() < 1e-5);
+}
