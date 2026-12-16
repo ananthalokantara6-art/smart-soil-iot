@@ -221,7 +221,7 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
     let platform = Arc::new(OrmPlatform::open_in_memory().await.unwrap());
 
     // === SESI SERVER 1 ===
-    {
+    let saved_admin_token = {
         // Forwarder sengaja diarahkan ke port mati (127.0.0.1:9) untuk menguji offline_buffer di DB
         let mut dead_fwd = M3Forwarder::from_base_url("http://127.0.0.1:9", None).unwrap();
         dead_fwd.max_attempts = 1;
@@ -412,7 +412,37 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
         .await;
         assert_eq!(snap_resp.status(), axum::http::StatusCode::ACCEPTED);
         assert_eq!(platform.list_offline_buffer().await.unwrap().len(), 1);
-    }
+
+        // Simpan 1 processed_event & 1 pembacaan asli di `readings` untuk menguji rehydrate `processed_events` dan `last_sampling_time`
+        platform
+            .record_processed_event("evt-esp32-sudah-diproses-01", "esp32-gambut-01")
+            .await
+            .unwrap();
+        let dev01 = platform
+            .device_by_external("esp32-gambut-01")
+            .await
+            .unwrap()
+            .unwrap();
+        soil_contracts::ReadingSink::ingest(
+            platform.as_ref(),
+            soil_contracts::SoilReading {
+                device_id: dev01.device_id,
+                plot_id: dev01.plot_id.unwrap(),
+                ts: Utc::now(),
+                moisture_pct: 64.0,
+                temperature_c: 27.5,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
+                ph: 4.5,
+                ec_ms_cm: 0.5,
+                quality: soil_contracts::QualityFlag::Good,
+            },
+        )
+        .await
+        .unwrap();
+
+        token
+    };
 
     // === SESI SERVER 2 (SIMULASI RESTART SERVER DARI DB YANG SAMA) ===
     {
@@ -444,7 +474,37 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
                 Some("budisantoso")
             );
             assert_eq!(snap.offline_buffer.len(), 1);
+            assert!(snap
+                .processed_events
+                .contains("evt-esp32-sudah-diproses-01"));
+            assert!(snap.last_sampling_time.contains_key("esp32-gambut-01"));
         }
+
+        // Token sesi admin dari Sesi Server 1 TETAP VALID setelah restart tanpa perlu login ulang!
+        let mut persisted_hdr = axum::http::HeaderMap::new();
+        persisted_hdr.insert(
+            "Authorization",
+            format!("Bearer {saved_admin_token}").parse().unwrap(),
+        );
+        let state_resp = m2_gateway::http_rbac::get_state_handler(
+            axum::extract::State(state2.clone()),
+            persisted_hdr.clone(),
+        )
+        .await;
+        assert_eq!(state_resp.status(), axum::http::StatusCode::OK);
+
+        // Saat logout dipanggil, token sesi ikut terhapus dari tabel `sessions` di DB
+        let _ = m2_gateway::http_rbac::logout_handler(
+            axum::extract::State(state2.clone()),
+            persisted_hdr.clone(),
+        )
+        .await;
+        assert!(!platform
+            .list_sessions()
+            .await
+            .unwrap()
+            .iter()
+            .any(|(tok, _)| tok == &saved_admin_token));
 
         // Login case-insensitive ("BudiSantoso") dengan password hasil reset berhasil setelah restart!
         let login_budi = axum::response::IntoResponse::into_response(
@@ -474,7 +534,7 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
 
         let login_siti_new = axum::response::IntoResponse::into_response(
             m2_gateway::http_rbac::login_handler(
-                axum::extract::State(state2),
+                axum::extract::State(state2.clone()),
                 axum::Json(m2_gateway::http_rbac::LoginPayload {
                     username: "petani_siti".to_string(),
                     password: "SitiBaru88".to_string(),
@@ -483,6 +543,47 @@ async fn m2_all_write_paths_offline_buffer_and_rehydrate_survive_restart() {
             .await,
         );
         assert_eq!(login_siti_new.status(), axum::http::StatusCode::OK);
+
+        // Bukti SELECT langsung ke DB saat login (tanpa restart server!):
+        // Akun yang dimasukkan langsung ke tabel SQL `users` langsung bisa login detik itu juga,
+        // dan jika dihapus langsung dari SQL `users`, login langsung ditolak 401.
+        platform
+            .upsert_user(m3_platform::orm_store::UserRecord {
+                username: "dosen_uji".to_string(),
+                user_id: "usr-dosen-uji".to_string(),
+                email: "dosen@kampus.ac.id".to_string(),
+                password_hash: m2_gateway::user::model::hash_password_murni("Dosen1234"),
+                role: "Viewer".to_string(),
+                devices: Vec::new(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let login_direct_db = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2.clone()),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "Dosen_Uji".to_string(),
+                    password: "Dosen1234".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(login_direct_db.status(), axum::http::StatusCode::OK);
+
+        platform.delete_user("dosen_uji").await.unwrap();
+        let login_deleted_db = axum::response::IntoResponse::into_response(
+            m2_gateway::http_rbac::login_handler(
+                axum::extract::State(state2),
+                axum::Json(m2_gateway::http_rbac::LoginPayload {
+                    username: "dosen_uji".to_string(),
+                    password: "Dosen1234".to_string(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(login_deleted_db.status(), axum::http::StatusCode::UNAUTHORIZED);
     }
 }
 

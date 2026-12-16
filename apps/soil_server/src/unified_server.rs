@@ -133,6 +133,56 @@ impl DeviceProvisionHook for OrmProvisionHook {
         Ok(())
     }
 
+    async fn fetch_user_from_db(&self, username: &str) -> Result<Option<M2User>, String> {
+        let maybe_rec = self
+            .platform
+            .get_user(username)
+            .await
+            .map_err(|e| format!("Gagal membaca akun pengguna dari database: {e}"))?;
+        Ok(maybe_rec.map(|u| {
+            let role = match u.role.as_str() {
+                "Admin" => M2Role::Admin,
+                "Viewer" => M2Role::Viewer,
+                _ => M2Role::Operator,
+            };
+            M2User {
+                id: u.user_id,
+                username: u.username,
+                email: u.email,
+                password: Some(u.password_hash),
+                role,
+                perangkat: u.devices,
+            }
+        }))
+    }
+
+    async fn on_session_created(&self, token: &str, username: &str) -> Result<(), String> {
+        self.platform
+            .insert_session(token, username)
+            .await
+            .map_err(|e| format!("Gagal menyimpan sesi login ke database: {e}"))
+    }
+
+    async fn on_session_deleted(&self, token: &str) -> Result<(), String> {
+        let _ = self
+            .platform
+            .delete_session(token)
+            .await
+            .map_err(|e| format!("Gagal menghapus sesi login dari database: {e}"))?;
+        Ok(())
+    }
+
+    async fn on_processed_event_recorded(
+        &self,
+        event_id: &str,
+        device_id: &str,
+    ) -> Result<(), String> {
+        self.platform
+            .record_processed_event(event_id, device_id)
+            .await
+            .map_err(|e| format!("Gagal mencatat event_id ke database: {e}"))
+    }
+
     async fn on_offline_buffer_enqueued(
         &self,
         raw: &M2RawReading,
@@ -271,6 +321,30 @@ pub async fn build_unified_router(
     let owner_map: HashMap<String, String> = db_owners.iter().cloned().collect();
     let db_users = platform.list_users().await.unwrap_or_default();
     let db_buffer = platform.list_offline_buffer().await.unwrap_or_default();
+    let db_sessions = platform.list_sessions().await.unwrap_or_default();
+    let db_processed_events = platform.list_processed_events().await.unwrap_or_default();
+
+    // Ambil timestamp pembacaan terakhir tiap perangkat dari tabel `readings` untuk `last_sampling_time` (cek HTTP 429 lintas restart).
+    let mut db_last_sampling: Vec<(String, u64)> = Vec::new();
+    for dev in &db_devices {
+        if let Ok(Some(latest)) = platform.latest_for_device(&dev.device_id).await {
+            let key = dev
+                .external_id
+                .clone()
+                .unwrap_or_else(|| dev.device_id.to_string());
+            let ts_sec = latest.ts.timestamp().max(0) as u64;
+            if ts_sec > 0 {
+                db_last_sampling.push((key, ts_sec));
+            }
+        }
+    }
+
+    if !db_sessions.is_empty() {
+        let mut sess_guard = m2_state.sessions.lock().unwrap();
+        for (tok, usr) in db_sessions {
+            sess_guard.insert(tok, usr);
+        }
+    }
 
     let existing_interval_keys: std::collections::HashSet<String> = db_intervals
         .iter()
@@ -389,6 +463,14 @@ pub async fn build_unified_router(
                     &reason,
                 );
             }
+        }
+
+        // 6. Muat ulang `processed_events` (idempotensi event_id lintas restart) & `last_sampling_time` (dari tabel `readings`).
+        for eid in db_processed_events {
+            snap.processed_events.insert(eid);
+        }
+        for (dev_key, ts_sec) in db_last_sampling {
+            snap.last_sampling_time.insert(dev_key, ts_sec);
         }
     }
 

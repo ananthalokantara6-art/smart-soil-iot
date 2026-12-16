@@ -53,6 +53,14 @@ pub trait DeviceProvisionHook: Send + Sync {
         devices: &[String],
     ) -> Result<(), String>;
     async fn on_user_deleted(&self, username: &str) -> Result<(), String>;
+    async fn fetch_user_from_db(&self, username: &str) -> Result<Option<crate::user::User>, String>;
+    async fn on_session_created(&self, token: &str, username: &str) -> Result<(), String>;
+    async fn on_session_deleted(&self, token: &str) -> Result<(), String>;
+    async fn on_processed_event_recorded(
+        &self,
+        event_id: &str,
+        device_id: &str,
+    ) -> Result<(), String>;
     async fn on_offline_buffer_enqueued(
         &self,
         raw: &RawReading,
@@ -240,6 +248,11 @@ pub async fn post_m1_snapshot_handler(
     match outcome {
         PipelineOutcome::ForwardedToM3 { envelope, message } => {
             let Some(forwarder) = &state.m3_forwarder else {
+                if let Some(hook) = &state.provision_hook {
+                    let _ = hook
+                        .on_processed_event_recorded(&event_id, &device_id)
+                        .await;
+                }
                 return (
                     StatusCode::OK,
                     Json(M2SnapshotAck {
@@ -257,6 +270,14 @@ pub async fn post_m1_snapshot_handler(
             // 1. Kirim pembacaan terbaru ke Modul 3 (POST /api/v1/readings)
             match forwarder.forward_envelope_with_retry(&envelope).await {
                 Ok(_) => {
+                    if let Some(hook) = &state.provision_hook {
+                        if let Err(err) = hook
+                            .on_processed_event_recorded(&event_id, &device_id)
+                            .await
+                        {
+                            eprintln!("Peringatan: gagal mencatat processed_events ke DB: {err}");
+                        }
+                    }
                     // 2. Jika sebelumnya ada Offline Buffer yang tertahan karena M3 mati, upload-on-reconnect!
                     //    PENTING: Jangan kosongkan buffer di memori/DB sebelum `forward_batch` benar-benar sukses.
                     let prepared = prepare_offline_buffer_for_m3(&state);
@@ -277,6 +298,11 @@ pub async fn post_m1_snapshot_handler(
                                         new_envelopes,
                                     );
                                     if let Some(hook) = &state.provision_hook {
+                                        for eid in &flushed_event_ids {
+                                            let _ = hook
+                                                .on_processed_event_recorded(eid, &device_id)
+                                                .await;
+                                        }
                                         if let Err(err) =
                                             hook.on_offline_buffer_removed(&flushed_event_ids).await
                                         {

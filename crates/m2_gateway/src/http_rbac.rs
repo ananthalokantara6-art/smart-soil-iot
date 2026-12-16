@@ -215,30 +215,95 @@ fn authenticate_headers(
     ))
 }
 
-fn issue_session_token(state: &M2HttpState, username: &str) -> String {
+async fn issue_session_token(state: &M2HttpState, username: &str) -> Result<String, String> {
     let _ = state.session_counter.fetch_add(1, Ordering::Relaxed);
     let token = format!("sess-{}", uuid::Uuid::new_v4());
+    if let Some(hook) = &state.provision_hook {
+        hook.on_session_created(&token, username).await?;
+    }
     state
         .sessions
         .lock()
         .unwrap()
         .insert(token.clone(), username.to_string());
-    token
+    Ok(token)
 }
 
 pub async fn login_handler(
     State(state): State<M2HttpState>,
     Json(payload): Json<LoginPayload>,
 ) -> impl IntoResponse {
-    let verified_user = {
+    let verified_user = if let Some(hook) = &state.provision_hook {
+        // Query SELECT langsung ke tabel `users` di database (Supabase) saat tombol Login diklik,
+        // lalu tetap diverifikasi menggunakan fungsi murni `verifikasi_login` (Functional Core, Imperative Shell).
+        let maybe_db_user = match hook.fetch_user_from_db(&payload.username).await {
+            Ok(found) => found,
+            Err(db_err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(LoginResponse {
+                        success: false,
+                        message: db_err,
+                        token: None,
+                        user: None,
+                    }),
+                );
+            }
+        };
+        let candidates: Vec<User> = maybe_db_user.into_iter().collect();
+        match verifikasi_login(&candidates, &payload.username, &payload.password).cloned() {
+            Ok(db_user) => {
+                // Sinkronkan baris terbaru dari DB ke snapshot memori agar sesi Bearer memakai data paling mutakhir.
+                let synced_user = {
+                    let mut guard = state.snapshot.lock().unwrap();
+                    let next_list: Vec<User> = if guard
+                        .users
+                        .iter()
+                        .any(|u| u.username.eq_ignore_ascii_case(&db_user.username))
+                    {
+                        guard
+                            .users
+                            .iter()
+                            .map(|u| {
+                                if u.username.eq_ignore_ascii_case(&db_user.username) {
+                                    db_user.clone()
+                                } else {
+                                    u.clone()
+                                }
+                            })
+                            .collect()
+                    } else {
+                        guard
+                            .users
+                            .iter()
+                            .cloned()
+                            .chain(std::iter::once(db_user.clone()))
+                            .collect()
+                    };
+                    let synced = sinkron_perangkat_user_murni(&next_list, &guard.kepemilikan);
+                    let final_user = synced
+                        .iter()
+                        .find(|u| u.username.eq_ignore_ascii_case(&db_user.username))
+                        .cloned()
+                        .unwrap_or(db_user);
+                    *guard = GatewaySnapshot {
+                        users: synced,
+                        ..guard.clone()
+                    };
+                    final_user
+                };
+                Ok(synced_user)
+            }
+            Err(e) => Err(e),
+        }
+    } else {
         let guard = state.snapshot.lock().unwrap();
         verifikasi_login(&guard.users, &payload.username, &payload.password).cloned()
     };
 
     match verified_user {
-        Ok(user) => {
-            let token = issue_session_token(&state, &user.username);
-            (
+        Ok(user) => match issue_session_token(&state, &user.username).await {
+            Ok(token) => (
                 StatusCode::OK,
                 Json(LoginResponse {
                     success: true,
@@ -246,8 +311,17 @@ pub async fn login_handler(
                     token: Some(token),
                     user: Some(user),
                 }),
-            )
-        }
+            ),
+            Err(db_err) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(LoginResponse {
+                    success: false,
+                    message: db_err,
+                    token: None,
+                    user: None,
+                }),
+            ),
+        },
         Err(err_msg) => (
             StatusCode::UNAUTHORIZED,
             Json(LoginResponse {
@@ -321,16 +395,26 @@ pub async fn register_handler(
                     };
                 }
             }
-            let token = issue_session_token(&state, &user.username);
-            (
-                StatusCode::CREATED,
-                Json(LoginResponse {
-                    success: true,
-                    message: format!("Pendaftaran akun '{}' berhasil", user.username),
-                    token: Some(token),
-                    user: Some(user),
-                }),
-            )
+            match issue_session_token(&state, &user.username).await {
+                Ok(token) => (
+                    StatusCode::CREATED,
+                    Json(LoginResponse {
+                        success: true,
+                        message: format!("Pendaftaran akun '{}' berhasil", user.username),
+                        token: Some(token),
+                        user: Some(user),
+                    }),
+                ),
+                Err(db_err) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(LoginResponse {
+                        success: false,
+                        message: db_err,
+                        token: None,
+                        user: None,
+                    }),
+                ),
+            }
         }
         Ok(None) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -447,13 +531,27 @@ pub async fn logout_handler(
 ) -> impl IntoResponse {
     if let Some(auth_str) = headers.get("Authorization").and_then(|v| v.to_str().ok()) {
         if let Some(token) = parse_bearer_token(auth_str) {
+            if let Some(hook) = &state.provision_hook {
+                if let Err(db_err) = hook.on_session_deleted(token).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse {
+                            success: false,
+                            message: db_err,
+                        }),
+                    );
+                }
+            }
             state.sessions.lock().unwrap().remove(token);
         }
     }
-    Json(ApiResponse {
-        success: true,
-        message: "Sesi berhasil diakhiri".to_string(),
-    })
+    (
+        StatusCode::OK,
+        Json(ApiResponse {
+            success: true,
+            message: "Sesi berhasil diakhiri".to_string(),
+        }),
+    )
 }
 
 pub async fn get_state_handler(State(state): State<M2HttpState>, headers: HeaderMap) -> Response {

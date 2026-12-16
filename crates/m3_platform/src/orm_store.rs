@@ -21,8 +21,8 @@ use soil_contracts::{
 use crate::aggregate::{validate_integrity, validate_reading};
 use crate::devices::DeviceMeta;
 use crate::entity::{
-    alert, device, offline_buffer, plant_profile, plot, plot_alias, plot_plant, reading,
-    treatment_rule, user,
+    alert, device, offline_buffer, plant_profile, plot, plot_alias, plot_plant, processed_event,
+    reading, session, treatment_rule, user,
 };
 use crate::plots::PlotMeta;
 
@@ -233,6 +233,8 @@ impl OrmPlatform {
         create_table(&self.db, treatment_rule::Entity).await?;
         create_table(&self.db, user::Entity).await?;
         create_table(&self.db, offline_buffer::Entity).await?;
+        create_table(&self.db, session::Entity).await?;
+        create_table(&self.db, processed_event::Entity).await?;
         Ok(())
     }
 
@@ -868,11 +870,113 @@ impl OrmPlatform {
         if key.is_empty() {
             return Ok(false);
         }
+        let _ = self.delete_sessions_for_user(&key).await;
         let res = user::Entity::delete_by_id(key)
             .exec(&self.db)
             .await
             .map_err(db_err)?;
         Ok(res.rows_affected > 0)
+    }
+
+    /// Menyimpan token sesi login aktif Modul 2 ke tabel `sessions` di database.
+    pub async fn insert_session(&self, token: &str, username: &str) -> Result<()> {
+        let tok = token.trim();
+        let usr = username.trim().to_lowercase();
+        if tok.is_empty() || usr.is_empty() {
+            return Err(ContractError::Validation("token atau username sesi kosong".into()));
+        }
+        let model = session::ActiveModel {
+            token: Set(tok.to_string()),
+            username: Set(usr.clone()),
+            created_at_ms: Set(Utc::now().timestamp_millis()),
+        };
+        session::Entity::insert(model)
+            .on_conflict(
+                OnConflict::column(session::Column::Token)
+                    .update_columns([session::Column::Username, session::Column::CreatedAtMs])
+                    .to_owned(),
+            )
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Menghapus satu token sesi saat logout dari tabel `sessions`.
+    pub async fn delete_session(&self, token: &str) -> Result<bool> {
+        let tok = token.trim();
+        if tok.is_empty() {
+            return Ok(false);
+        }
+        let res = session::Entity::delete_by_id(tok.to_string())
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    /// Menghapus seluruh sesi milik satu pengguna (misal ketika akun pengguna dihapus).
+    pub async fn delete_sessions_for_user(&self, username: &str) -> Result<u64> {
+        let usr = username.trim().to_lowercase();
+        if usr.is_empty() {
+            return Ok(0);
+        }
+        let res = session::Entity::delete_many()
+            .filter(session::Column::Username.eq(usr))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected)
+    }
+
+    /// Memuat seluruh sesi aktif `(token, username)` dari tabel `sessions`.
+    pub async fn list_sessions(&self) -> Result<Vec<(String, String)>> {
+        Ok(session::Entity::find()
+            .order_by_asc(session::Column::CreatedAtMs)
+            .all(&self.db)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(|m| (m.token, m.username))
+            .collect())
+    }
+
+    /// Mencatat `event_id` yang sudah diproses Modul 2 ke tabel `processed_events` (idempotensi lintas restart).
+    pub async fn record_processed_event(&self, event_id: &str, device_id: &str) -> Result<()> {
+        let eid = event_id.trim();
+        let did = device_id.trim();
+        if eid.is_empty() || did.is_empty() {
+            return Ok(());
+        }
+        let model = processed_event::ActiveModel {
+            event_id: Set(eid.to_string()),
+            device_id: Set(did.to_string()),
+            processed_at_ms: Set(Utc::now().timestamp_millis()),
+        };
+        let res = processed_event::Entity::insert(model)
+            .on_conflict(
+                OnConflict::column(processed_event::Column::EventId)
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .exec(&self.db)
+            .await;
+        match res {
+            Ok(_) | Err(DbErr::RecordNotInserted) => Ok(()),
+            Err(err) => Err(db_err(err)),
+        }
+    }
+
+    /// Memuat daftar `event_id` yang pernah diproses dari tabel `processed_events`.
+    pub async fn list_processed_events(&self) -> Result<Vec<String>> {
+        Ok(processed_event::Entity::find()
+            .order_by_desc(processed_event::Column::ProcessedAtMs)
+            .all(&self.db)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(|m| m.event_id)
+            .collect())
     }
 
     pub async fn window_for_device(
